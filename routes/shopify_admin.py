@@ -219,7 +219,7 @@ def _token_problem(shop: str):
             refresh_expires = refresh_expires.replace(tzinfo=timezone.utc)
         if refresh_expires <= datetime.now(timezone.utc):
             return "refresh token expired"
-    if missing_scopes(row.scope or ""):
+    if missing_scopes(row.scope or "", app_for_shop(shop)):
         return "scopes missing"
     return None
 

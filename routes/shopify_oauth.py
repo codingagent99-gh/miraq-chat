@@ -114,25 +114,39 @@ shopify_oauth_bp = Blueprint("shopify_oauth", __name__)
 # permalink (shopify_orders_executor.build_reorder_checkout_url), and App Store
 # apps may not create unpaid orders from chat.
 #
-# Public and custom apps share this list, so their tomls must declare the same
-# scopes. SHOPIFY_SCOPES in .env overrides it only for a deploy whose toml
-# genuinely differs — change both together.
+# SHOPIFY_SCOPES is the custom apps' list (their tomls declare it). The public
+# app's list, PUBLIC_APP_SCOPES, is the same minus customer_read_customers:
+# only the Instagram/WhatsApp customer sign-in uses it, and channel connect is
+# hidden in the public app (INSTAGRAM_PUBLIC_APP), so the App Store app doesn't
+# ask for customer names and emails it never reads. When Instagram ships in
+# the public app, add it back here AND in shopify.app.miraq-multi.toml.
+# SHOPIFY_SCOPES / SHOPIFY_PUBLIC_SCOPES in .env override these only for a
+# deploy whose toml genuinely differs — change both together.
 _DEFAULT_SHOPIFY_SCOPES = "read_customers,read_orders,read_products,customer_read_customers,read_themes"
+_DEFAULT_PUBLIC_APP_SCOPES = "read_customers,read_orders,read_products,read_themes"
 SHOPIFY_SCOPES = ",".join(
     s.strip() for s in os.getenv("SHOPIFY_SCOPES", _DEFAULT_SHOPIFY_SCOPES).split(",") if s.strip()
 )
+PUBLIC_APP_SCOPES = ",".join(
+    s.strip() for s in os.getenv("SHOPIFY_PUBLIC_SCOPES", _DEFAULT_PUBLIC_APP_SCOPES).split(",") if s.strip()
+)
+
+
+def scopes_for(app) -> str:
+    """The scopes `app`'s toml declares: a custom app's list, else the public app's."""
+    return SHOPIFY_SCOPES if getattr(app, "custom", False) else PUBLIC_APP_SCOPES
 
 
 def _scope_set(scopes: str) -> frozenset:
     return frozenset(s.strip() for s in (scopes or "").split(",") if s.strip())
 
 
-def missing_scopes(granted: str) -> frozenset:
-    """Requested scopes Shopify did not grant (a write scope covers its read)."""
+def missing_scopes(granted: str, app) -> frozenset:
+    """Scopes `app` requests that Shopify did not grant (a write scope covers its read)."""
     have = _scope_set(granted)
     implied = {"read_" + s[len("write_"):] for s in have if s.startswith("write_")}
     implied |= {"customer_read_" + s[len("customer_write_"):] for s in have if s.startswith("customer_write_")}
-    return _scope_set(SHOPIFY_SCOPES) - have - implied
+    return _scope_set(scopes_for(app)) - have - implied
 
 # Public base URL of THIS backend, exactly as Shopify sees it — e.g.
 #   SHOPIFY_APP_BASE_URL=https://silfratech.in/chatbot-shopify-multi/api
@@ -277,7 +291,7 @@ def _install_is_healthy(shop: str, app) -> bool:
             refresh_expires = refresh_expires.replace(tzinfo=timezone.utc)
         if refresh_expires <= datetime.now(timezone.utc):
             return False
-    return not missing_scopes(token_row.scope or "")
+    return not missing_scopes(token_row.scope or "", app)
 
 
 def _app_page_redirect(shop: str):
@@ -340,13 +354,14 @@ def store_token(shop: str, payload: dict) -> None:
     refresh_expires_in = payload.get("refresh_token_expires_in")
 
     logger.info(f"shopify install: token obtained | shop={shop} scope={granted_scope!r}")
-    _missing = missing_scopes(granted_scope)
+    _app = app_for_shop(shop)
+    _missing = missing_scopes(granted_scope, _app)
     if _missing:
         # Not fatal: the install still works for what WAS granted. But it means
-        # SHOPIFY_SCOPES and the app's toml have drifted apart again.
+        # the scope lists above and the app's toml have drifted apart again.
         logger.warning(
             f"shopify install: granted scope is missing {sorted(_missing)} | shop={shop} "
-            f"requested={SHOPIFY_SCOPES!r} — check [access_scopes] in the app toml"
+            f"requested={scopes_for(_app)!r} — check [access_scopes] in the app toml"
         )
 
     now = datetime.now(timezone.utc)
@@ -496,7 +511,7 @@ def shopify_install(client_id):
         f"https://{shop}/admin/oauth/authorize?"
         + urllib.parse.urlencode({
             "client_id":    app.client_id,
-            "scope":        SHOPIFY_SCOPES,
+            "scope":        scopes_for(app),
             "redirect_uri": redirect_uri,
             "state":        _make_state(shop, app.client_secret),
         })
