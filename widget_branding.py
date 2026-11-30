@@ -11,6 +11,10 @@ now a pure read of the Tenant row; this module refreshes that row:
   * on RefreshScheduler's sweep, at most once per 24h per tenant
   * immediately, when the plugin pushes a change (routes/webhook_routes.py)
 
+The same branding route also returns the Support tab's human-handoff
+settings (a "handoff" block); the sweep stores them on tenants.features
+(handoff_settings.py), so a failed support-push self-heals the same way.
+
 Deviations from the reference:
   - WooCommerce tenants only. A Shopify tenant has no wp_base_url and no
     plugin branding endpoint; it is skipped rather than sent to a
@@ -27,6 +31,7 @@ Deviations from the reference:
 
 from datetime import datetime, timezone
 
+import handoff_settings
 from chat_logger import get_logger
 from http_profiles import HttpProfileState, send as http_send
 from url_guard import GuardedSession
@@ -80,6 +85,16 @@ def fetch_and_store_widget_branding(tenant: Tenant) -> bool:
         resp = http_send(GuardedSession(), "GET", target_url, state=http, timeout=10)
         resp.raise_for_status()
         data = resp.json()
+
+        # Support tab settings ride on the same route (plugins with a Support tab).
+        # Applied only when present, so an older plugin never wipes them;
+        # store_widget_branding's commit below persists both.
+        if isinstance(data, dict) and "handoff" in data:
+            if not handoff_settings.apply_to_tenant(tenant, data.get("handoff")):
+                logger.warning(
+                    f"widget_branding: malformed handoff block ignored | "
+                    f"license_id={tenant.license_id}"
+                )
 
         store_widget_branding(
             tenant,

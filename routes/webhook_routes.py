@@ -7,6 +7,12 @@ POST /webhooks/woocommerce/<license_id>/branding-push
     to 24h for RefreshScheduler's branding sweep (widget_branding.py). The
     sweep stays in place as the fallback, so a failed push still self-heals.
 
+POST /webhooks/woocommerce/<license_id>/support-push
+    The plugin's Support tab fires this after a save: the store's human
+    handoff (WhatsApp) settings, body {"handoff": {...}}. Same fallback — the
+    daily sweep reads the same block from the plugin's branding route.
+    Signed with purpose "support-push".
+
 Catalog push (the reference's /catalog-push) is deliberately NOT here — per
 the conversion plan's D2 it is adopted only if a tenant's host WAFs
 backend-initiated WooCommerce calls; the catalog-version probe covers
@@ -30,9 +36,9 @@ logger = get_logger("miraq_chat")
 
 webhook_bp = Blueprint("webhooks", __name__)
 
-def _verify_store(tenant_row) -> bool:
-    if site_key.verify_signed_request(tenant_row, "branding-push"):
-        logger.info(f"BrandingPush: authenticated with the site key | tenant={tenant_row.license_id}")
+def _verify_store(tenant_row, purpose: str = "branding-push") -> bool:
+    if site_key.verify_signed_request(tenant_row, purpose):
+        logger.info(f"{purpose}: authenticated with the site key | tenant={tenant_row.license_id}")
         return True
     return False
 
@@ -75,4 +81,42 @@ def woocommerce_branding_push(license_id):
         return jsonify({"error": "write failed"}), 500
 
     logger.info(f"BrandingPush: updated | tenant={license_id}")
+    return jsonify({"status": "ok"}), 200
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/support-push", methods=["POST"])
+def woocommerce_support_push(license_id):
+    tenant_row = g.__dict__.get("tenant")
+    if tenant_row is None:
+        return jsonify({"error": "unknown tenant"}), 404
+
+    if license_id != tenant_row.license_id:
+        logger.warning(
+            f"SupportPush: path/header tenant mismatch | path={license_id!r} "
+            f"header={tenant_row.license_id!r}"
+        )
+        return jsonify({"error": "tenant mismatch"}), 400
+
+    if not _verify_store(tenant_row, "support-push"):
+        logger.warning(f"SupportPush: invalid credentials | tenant={license_id}")
+        return jsonify({"error": "unauthorized"}), 401
+
+    payload = request.get_json(silent=True)
+    handoff = payload.get("handoff") if isinstance(payload, dict) else None
+
+    import handoff_settings
+    try:
+        if not handoff_settings.apply_to_tenant(tenant_row, handoff):
+            logger.warning(f"SupportPush: malformed payload | tenant={license_id}")
+            return jsonify({"error": "malformed payload"}), 400
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"SupportPush: write failed | tenant={license_id} | {e}", exc_info=True)
+        return jsonify({"error": "write failed"}), 500
+
+    saved = handoff_settings.from_features(tenant_row.features)
+    logger.info(
+        f"SupportPush: updated | tenant={license_id} | enabled={saved.enabled} "
+        f"usable={saved.usable}"
+    )
     return jsonify({"status": "ok"}), 200

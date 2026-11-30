@@ -12,8 +12,10 @@ Deliberately NOT done here:
   - flow state is left untouched. The conversation moves to WhatsApp, but if the
     shopper comes back to the widget mid-bulk-order their pending lines are
     still there. Clearing state would punish them for asking a question.
-  - no rep routing. One support number, from config. Routing needs a rep
-    identity resolved at link-build time and is a separate change.
+  - no rep routing. One support number per store, set in the WordPress
+    plugin's Support tab (tenants.features["handoff"], see handoff_settings.py).
+    Routing needs a rep identity resolved at link-build time and is a
+    separate change.
 
 Session management (db.session.commit) is the caller's responsibility in
 chat.py, matching the other handlers.
@@ -25,12 +27,9 @@ from urllib.parse import quote
 
 from flask import jsonify
 
-from config.store_config import (
-    SUPPORT_WHATSAPP_ENABLED,
-    SUPPORT_WHATSAPP_PHONE,
-    SUPPORT_WHATSAPP_PREFILL,
-)
 from handlers.chat_utils import default_pagination
+from handoff_settings import from_features as handoff_from_features
+from store_registry import get_tenant_features
 
 
 # Sentinel posted by a widget button, if one is ever added. Matched exactly so
@@ -87,7 +86,7 @@ def is_resume_after_handoff(message: str) -> bool:
     text = message.strip()
     return text == RESUME_SENTINEL or bool(_RESUME_RE.match(text))
 
-def build_whatsapp_link(phone: str = None, prefill: str = None) -> str:
+def build_whatsapp_link(phone: str, prefill: str = "") -> str:
     """
     Click-to-chat URL: https://api.whatsapp.com/send?phone=<digits>&text=<encoded>
 
@@ -99,25 +98,25 @@ def build_whatsapp_link(phone: str = None, prefill: str = None) -> str:
     WhatsApp accepts '+' too, but %20 is what the documented format uses and it
     survives being copied into places that treat '+' literally.
     """
-    digits = re.sub(r"\D", "", phone or SUPPORT_WHATSAPP_PHONE)
-    text = prefill if prefill is not None else SUPPORT_WHATSAPP_PREFILL
+    digits = re.sub(r"\D", "", phone or "")
     url = f"https://api.whatsapp.com/send?phone={digits}"
-    if text:
-        url += f"&text={quote(text, safe='')}"
+    if prefill:
+        url += f"&text={quote(prefill, safe='')}"
     return url
 
 
 def handle_human_handoff(conversation, page, start_time):
     """
-    Return the WhatsApp handoff card. Never raises: if the number is missing or
-    the feature is switched off, the shopper gets a plain apology instead of a
-    broken link, which is the fail-safe that matters here — a dead wa.me link
-    shows an error page with no way back.
+    Return the WhatsApp handoff card. Never raises: if the store has not set a
+    number, has switched the feature off, or holds an invalid number, the
+    shopper gets a plain apology instead of a broken link, which is the
+    fail-safe that matters here — a dead wa.me link shows an error page with
+    no way back.
     """
     elapsed = round((time.time() - start_time) * 1000)
-    digits = re.sub(r"\D", "", SUPPORT_WHATSAPP_PHONE or "")
+    settings = handoff_from_features(get_tenant_features())
 
-    if not SUPPORT_WHATSAPP_ENABLED or not digits:
+    if not settings.usable:
         return jsonify({
             "success": True,
             "bot_message": (
@@ -135,7 +134,7 @@ def handle_human_handoff(conversation, page, start_time):
             "pagination": default_pagination(page),
         }), 200
 
-    link = build_whatsapp_link()
+    link = build_whatsapp_link(settings.whatsapp_phone, settings.prefill)
 
     return jsonify({
         "success": True,
