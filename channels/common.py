@@ -443,6 +443,18 @@ def build_turn(data: dict, max_products: int, store_url: str = "",
                 extra_text.append(block)
 
     bot_message = data.get("bot_message") or ""
+
+    # Privacy-policy answers (handlers/policy_handler.py): the policy link as
+    # a button, and its "Read the full privacy policy: …" line dropped from the
+    # text (removing only the link would leave the label hanging). The quote
+    # itself is unchanged.
+    policy = (data.get("metadata") or {}).get("policy") or {}
+    if data.get("intent") == "privacy_policy" and policy.get("url"):
+        links.append(LinkButton(label="Read the full privacy policy", url=policy["url"],
+                                short_label="Privacy policy"))
+        bot_message = "\n".join(l for l in bot_message.split("\n") if policy["url"] not in l)
+        bot_message = re.sub(r"\n{3,}", "\n\n", bot_message).strip()
+
     if data.get("orders"):
         bot_message = _ORDER_TAP_RE.sub("Pick one below to see", bot_message)
     action_types = {(a or {}).get("type") for a in data.get("actions") or []}

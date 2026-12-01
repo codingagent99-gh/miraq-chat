@@ -1,99 +1,109 @@
 """
 policy_search/aliases.py — hand-written search words for each policy section.
 
-Kept apart from privacy_policy.json so re-importing the policy never wipes
-them. Keyed by section id (the section number, e.g. "5.2"). A section without
-a number (the "Authentication for Order Information" subheading under 4) is
-keyed as "title:<words from its title>", matched case-insensitively.
+Kept apart from the policy copy so re-importing the Word file never wipes
+them. Keyed by section TITLE, not number, so renumbering the policy doesn't
+send questions to the wrong section:
 
+    "title:data retention"                   first section whose title contains it
+    "title:collected automatically|logs"     alternatives, first one that matches
+
+(A plain section number, e.g. "7", still works but breaks on renumbering.)
+
+Tuned to "MiraQ Shopper Agent Privacy Policy" (18 sections, Dec 2026).
 Words are matched after the same normalisation as the question (lowercase,
 punctuation stripped, light plural/-ing/-ed folding), so "chats", "chat" and
 "chatting" are one entry. Multi-word entries must appear as a phrase.
 
-When the policy gains, loses or renumbers a section, update this file in the
-same change: keys that no longer exist are logged at load and ignored.
+When a section is added, removed or renamed, check this file in the same
+change: keys that match no section are logged once at load and ignored.
 """
 
 SECTION_ALIASES = {
-    "1": [
+    "title:introduction": [
         "who runs", "who operates", "who owns", "company behind", "who is behind", "behind this",
-        "silfra", "silfra digital", "operator",
+        "silfra", "silfra digital", "operator", "who made", "who built",
     ],
-    "2": [
-        "what data", "what information", "what info", "what do you collect",
-        "data collected", "information collected", "collect",
+    "title:two categories": ["store data", "shopper data", "categories of data", "your role", "different roles"],
+    "title:information we collect": [
+        "what data", "what information", "what info", "what do you collect", "what does it collect",
+        "data collected", "information collected", "collect", "personal data", "personal information",
     ],
-    "2.1": ["product data", "catalog", "catalogue", "product information", "price"],
-    "2.2": [
-        "my message", "my chat", "chat history", "conversation history",
-        "conversation", "what i type", "what i write", "sensitive", "what not to share",
-        "card detail", "password",
+    "title:information you provide|chat messages": [
+        "what i type", "what i write", "what i say", "sensitive",
+        "what not to share", "card detail", "card number", "password", "email address", "phone number",
     ],
-    "2.3": [
-        "order data", "order information", "my order", "billing", "shipping address",
-        "my address", "customer information", "account",
+    "title:collected automatically|technical logs": [
+        "technical", "log", "logs", "logging", "ip address", "device", "record", "recorded",
+        "record my conversation", "what i click", "usage data",
     ],
-    "2.4": ["licence", "license", "store information", "store owner data", "plan"],
-    "2.5": [
-        "browser storage", "local storage", "localstorage", "session storage",
-        "my browser", "my device", "stored on my device", "saved in my browser",
+    "title:information from the store|order and customer": [
+        "order data", "order information", "my order", "see my order", "see my orders", "order history",
+        "my address", "billing", "shipping address", "account", "customer information", "my name",
+        "product data", "catalog", "catalogue",
     ],
-    "2.6": ["log", "logs", "logging", "technical log", "ip address", "server log"],
-    "3": [
+    "title:how we use": [
         "use my data", "use my information", "why do you collect", "what for", "purpose",
-        "how do you use", "inaccurate", "wrong answer", "accurate",
+        "how do you use", "inaccurate", "wrong answer", "accurate", "mistake",
     ],
-    "4": [
-        "ai", "artificial intelligence", "llm", "language model", "mistral",
-        "chatgpt", "openai", "gpt", "ai model", "which ai", "what ai",
+    "title:ai providers|ai processing": [
+        "ai", "artificial intelligence", "llm", "language model", "mistral", "chatgpt", "openai", "gpt",
+        "ai model", "which ai", "what ai", "sent to ai", "send to ai", "ai company", "ai provider",
+        "ai service", "chat sent to ai", "message sent to ai", "train", "training", "train ai", "model training", "used for training",
+        "removed", "sanitised", "sanitized", "translation",
     ],
-    "title:authentication for order information": [
-        "login", "log in", "sign in", "verify", "verification", "token",
-        "logged in", "authentication", "need to log in", "need to sign in",
-        "log in to see", "sign in to see", "logged in to see",
+    "title:aggregated": ["statistic", "analytics", "metrics", "anonymized", "anonymised", "usage metrics",
+                         "aggregate", "aggregated"],
+    "title:cookies": [
+        "cookie", "tracking", "tracker", "track me", "browser storage", "local storage", "localstorage",
+        "session storage", "my browser", "my device", "stored on my device", "saved in my browser",
+        "advertising", "ads",
     ],
-    "5": [
-        "third party", "third parties", "share", "shared", "sharing", "sell",
-        "sold", "advertiser", "who do you share",
+    "title:sharing": [
+        "third party", "third parties", "share", "shared", "sharing", "sell", "sold", "advertiser",
+        "who do you share", "who sees", "given to", "passed to", "sale of the business",
     ],
-    "5.1": ["backend", "server", "licence server", "license server", "silfra server"],
-    "5.2": [
-        "mistral", "ai company", "ai provider", "ai service", "sent to ai",
-        "send to ai", "removed", "sanitised", "sanitized", "card number",
-        "email removed", "phone number removed",
+    "title:international": [
+        "where is my data", "where are your server", "where do you store", "where is it stored",
+        "stored in india", "india", "mumbai", "country", "countries", "abroad", "transfer",
+        "outside india", "located", "international", "server location",
     ],
-    "5.3": [
-        "google font", "font", "voice", "voice input", "microphone", "speech",
-        "whatsapp",
+    "title:retention": [
+        "how long", "keep", "kept", "retain", "retention", "delete", "deletion", "erase",
+        "remove my data", "remove my chat", "delete my chat", "uninstall", "30 days", "one month",
+        "store my chat", "stored for",
     ],
-    "5.4": ["hosting", "hosted", "host", "bigrock", "cloudflare", "data centre", "data center"],
-    "6": [
-        "how long", "keep", "kept", "retain", "retention", "delete", "deletion",
-        "erase", "remove my data", "remove my chat", "uninstall", "one month",
-        "store my chat", "stored",
+    "title:security": [
+        "secure", "security", "safe", "encrypted", "encryption", "hack", "hacked", "breach",
+        "protected", "protect", "private", "confidential",
     ],
-    "7": ["cookie", "tracking", "tracker", "track me"],
-    "8": [
-        "right", "my rights", "access my data", "copy of my data", "correct my data",
-        "request", "gdpr", "dpdp", "ccpa", "opt out", "object", "withdraw consent",
+    "title:rights": [
+        "right", "my rights", "access my data", "copy of my data", "correct my data", "fix my data",
+        "request", "gdpr", "dpdp", "ccpa", "opt out", "object", "withdraw consent", "consent",
+        "turn off", "stop using my data",
     ],
-    "9": [
-        "secure", "security", "safe", "encrypted", "encryption", "hack", "hacked", "private",
-        "breach", "protected",
+    "title:complaints": ["complaint", "complain", "grievance", "inquiry", "enquiry", "report a problem",
+                         "unhappy", "dispute"],
+    "title:legal compliance|disclosure": [
+        "police", "with the police", "to the police", "law enforcement", "court", "government", "authorities", "authority", "legal request",
+        "subpoena", "warrant", "lawful request",
     ],
-    "10": [
-        "country", "countries", "india", "abroad", "transfer", "where is my data",
-        "where are your server", "located", "outside india", "international",
+    "title:children": ["child", "children", "kid", "kids", "minor", "under 13", "under 18", "age", "teen"],
+    "title:third-party links|links": ["link", "links", "other website", "external site", "click a link"],
+    "title:automated decision": [
+        "automated", "automated decision", "automatic decision", "profiling", "profile me",
+        "decide about me", "decisions about me", "human review",
     ],
-    "11": [
-        "controller", "processor", "data controller", "data processor",
-        "store owner", "responsible", "responsibility",
+    "title:do not track": ["do not track", "dnt", "global privacy control", "gpc", "opt out of tracking",
+                           "opt-out"],
+    "title:changes": ["change", "changes", "changed", "updated", "update the policy", "new version",
+                      "notify", "notice", "last updated"],
+    "title:processor|roles": [
+        "controller", "processor", "data controller", "data processor", "store owner", "responsible",
+        "responsibility", "who is responsible", "on behalf",
     ],
-    "12": ["child", "children", "kid", "minor", "under 18", "age"],
-    "13": ["down", "offline", "outage", "unavailable", "availability"],
-    "14": ["change", "changes", "updated", "update the policy", "notify", "notice", "last updated"],
-    "15": [
-        "contact", "email you", "email address to", "reach you", "who do i ask", "get in touch", "dpo",
-        "grievance", "complaint", "postal address",
+    "title:contact": [
+        "contact", "email you", "reach you", "who do i ask", "get in touch", "dpo", "postal address",
+        "company address", "phone you", "your address",
     ],
 }

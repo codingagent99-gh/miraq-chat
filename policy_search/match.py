@@ -89,7 +89,7 @@ def content_tokens(text: str) -> List[str]:
     """Folded tokens minus stopwords (checked before folding: "this" is not "thi")."""
     out = []
     for w in _words(text):
-        if w in _STOPWORDS:
+        if w in _STOPWORDS or len(w) < 2:      # "what's" -> "what" + a stray "s"
             continue
         f = _fold(w)
         if f not in _STOPWORDS:
@@ -117,18 +117,28 @@ class Match:
 
 
 class PolicyIndex:
-    """Built once per loaded PolicyDoc."""
+    """Built once per loaded PolicyDoc.
 
-    def __init__(self, doc: PolicyDoc):
+    Also used for a store's own pages (store_docs/search.py), which pass their
+    own `aliases` ({} = none), a `title_weight` > 1 so an FAQ question counts
+    more than its answer, and their own `min_score`.
+    """
+
+    def __init__(self, doc: PolicyDoc, aliases: Optional[Dict[str, List[str]]] = None,
+                 title_weight: int = 1, min_score: float = MIN_SCORE):
         self.doc = doc
-        self._aliases = self._resolve_aliases(doc)
+        self.min_score = min_score
+        self._aliases = self._resolve_aliases(doc, SECTION_ALIASES if aliases is None else aliases)
 
         # One BM25 "document" per paragraph; the section title rides along so
         # a paragraph under "Data Retention" matches "retention" even if the
         # word isn't in the paragraph itself.
         self._paras: List[Tuple[Section, int, List[str]]] = []
         for s in doc.sections:
-            title_toks = content_tokens(s.title)
+            # A section with no heading of its own (a store page's untitled
+            # opening) gets no title words: the page title would otherwise pull
+            # every question about the page to its first paragraph.
+            title_toks = content_tokens(s.title) * max(1, title_weight) if s.heading else []
             for i, p in enumerate(s.paragraphs):
                 self._paras.append((s, i, content_tokens(p) + title_toks))
 
@@ -142,22 +152,29 @@ class PolicyIndex:
 
     # ── aliases ───────────────────────────────────────────────────────────
     @staticmethod
-    def _resolve_aliases(doc: PolicyDoc) -> Dict[str, List[List[str]]]:
+    def _resolve_aliases(doc: PolicyDoc, aliases: Dict[str, List[str]]) -> Dict[str, List[List[str]]]:
         out: Dict[str, List[List[str]]] = {}
-        for key, words in SECTION_ALIASES.items():
+        unmatched = []
+        for key, words in aliases.items():
+            sec = None
             if key.startswith("title:"):
-                want = key[len("title:"):].strip().lower()
-                sec = next((s for s in doc.sections if want in s.title.lower()), None)
+                for want in key[len("title:"):].split("|"):      # alternatives, first match wins
+                    want = want.strip().lower()
+                    sec = next((s for s in doc.sections if want and want in s.title.lower()), None)
+                    if sec is not None:
+                        break
             else:
                 sec = doc.section(key)
             if sec is None:
-                logger.warning(f"PolicySearch: alias key {key!r} matches no section — ignored")
+                unmatched.append(key)
                 continue
             have = out.setdefault(sec.id, [])
             for w in words:
                 t = tokens(w)
                 if t and t not in have:   # "log"/"logs" fold to one alias, counted once
                     have.append(t)
+        if unmatched:
+            logger.warning(f"PolicySearch: {len(unmatched)} alias key(s) match no section — ignored: {unmatched}")
         return out
 
     def _alias_score(self, section_id: str, q_tokens: List[str]) -> Tuple[float, List[str]]:
@@ -204,7 +221,7 @@ class PolicyIndex:
             return None
         ranked.sort(key=lambda r: (-r[0], self.doc.sections.index(r[2])))
         total, a_score, sec, hits = ranked[0]
-        if total < MIN_SCORE:
+        if total < self.min_score:
             return None
 
         # A heading with no text of its own (e.g. "2. Information We Collect"
@@ -213,12 +230,23 @@ class PolicyIndex:
             kids = [k for k in self.doc.children(sec.id) if k.paragraphs]
             if not kids:
                 return None
-            sec = max(kids, key=lambda k: (best_para.get(k.id, 0.0), -self.doc.sections.index(k)))
+            if a_score > 0:
+                # Asked about the heading's topic as a whole ("what data do
+                # you collect"): start at its first subsection.
+                sec = kids[0]
+            else:
+                sec = max(kids, key=lambda k: (best_para.get(k.id, 0.0), -self.doc.sections.index(k)))
 
         paras = self._pick_paragraphs(sec, para_scores)
         if not paras:
             return None
         return Match(section=sec, paragraphs=paras, score=round(total, 3), alias_hits=tuple(hits))
+
+    def lead(self, sec: Section) -> Optional[Match]:
+        """The opening paragraphs of a section (a general question about the
+        whole page, e.g. "what's your return policy?")."""
+        paras = self._pick_paragraphs(sec, [0.0] * len(self._paras))
+        return Match(section=sec, paragraphs=paras, score=0.0, alias_hits=()) if paras else None
 
     def _pick_paragraphs(self, sec: Section, para_scores: List[float]) -> List[str]:
         idxs = [(i, para_scores[k]) for k, (s, i, _) in enumerate(self._paras) if s.id == sec.id]

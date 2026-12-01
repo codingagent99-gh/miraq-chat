@@ -294,6 +294,7 @@ separately based on your intent/fallback_type, never based on anything you write
 **Important disambiguation rules:**
 - If the user asks to check if a specific product comes in a certain attribute (e.g., "Do you have 3x3 for Ansel?", "Does the subway tile come in matte?"), use "product_search".
 - If the user asks for a general list of options without specifying what they want (e.g., "What sizes does Ansel come in?", "Show me the colors for this tile"), use "product_attribute_info".
+- If the user asks how this chat assistant handles their own information or privacy (what it collects or stores, how long chats are kept, whether messages go to an AI provider, cookies, deleting their data, their privacy rights), use "privacy_policy". Questions about the store's return, refund, exchange, shipping or delivery policy are NOT "privacy_policy".
 
 {ambiguity_guidance}
 
@@ -881,4 +882,4 @@ Return ONLY valid JSON."""
         return {
             "success": False,
             "error": str(e),
-        }
+        }
