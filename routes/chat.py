@@ -12,6 +12,8 @@ from handlers.handoff_handler import (
     is_resume_after_handoff,
     handle_resume_after_handoff,
 )
+from handlers.policy_handler import handle_policy_question
+from policy_search import is_privacy_question
 from api_builder.store_helpers import attr_slug_for_label
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, request, jsonify, g
@@ -2430,6 +2432,17 @@ def chat():
         if is_resume_after_handoff(message):
             return _finalize_turn(conversation, handle_resume_after_handoff(conversation, page, start_time))
 
+        # ── Privacy policy intercept ──
+        # Questions about MiraQ's own privacy policy, answered by quoting it
+        # (policy_search/, handlers/policy_handler.py). Below the handoff
+        # checks so "talk to a person about my data" still reaches a person;
+        # above the flow state machine so it works mid-order, and flow state
+        # is left as it was. None = policy copy not loaded: carry on as before.
+        if is_privacy_question(message):
+            resp = handle_policy_question(conversation, page, start_time, message)
+            if resp is not None:
+                return _finalize_turn(conversation, resp)
+
         # ── Step 0.5: Suggestion retry (early exit) ──
         sr_resp = handle_suggestion_retry(body, message, str(conversation.id), customer_id, page, start_time)
         if sr_resp:
@@ -2700,6 +2713,10 @@ def chat():
         # paths produce an identical card.
         if intent == Intent.HUMAN_HANDOFF:
             return _ft(handle_human_handoff(conversation, page, start_time))
+        # ── Privacy policy (LLM-resolved) ──
+        # Same pattern: phrasings the intercept's rules missed.
+        if intent == Intent.PRIVACY_POLICY:
+            return _ft(handle_policy_question(conversation, page, start_time, message, from_llm=True))
 
         # ── Step 4.5: Same-value attribute collision check ──────────────────
         # Any two (or more) attributes can independently end up holding the EXACT

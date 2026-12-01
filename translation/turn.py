@@ -215,6 +215,20 @@ def _split_rv(rv):
     return rv, ()
 
 
+def _translate_around_verbatim(provider, msg: str, verbatim, lang: str) -> str:
+    """Translate msg, leaving metadata.verbatim (an exact substring) untouched.
+
+    Used for quoted legal text (the privacy-policy answers): a translated quote
+    is no longer what the policy says. Only the text before and after it is
+    translated. A verbatim that isn't in the message is ignored.
+    """
+    if isinstance(verbatim, str) and verbatim and verbatim in msg:
+        before, after = msg.split(verbatim, 1)
+        tr = lambda part: translate_markdown(provider, part, "en", lang) if part.strip() else part
+        return tr(before) + verbatim + tr(after)
+    return translate_markdown(provider, msg, "en", lang)
+
+
 def _translate_payload(data: dict, st: TurnLanguage) -> Optional[dict]:
     """Translate bot_message + chips in place. Returns the i18n record, or None."""
     provider = get_provider(st.settings.provider)
@@ -225,7 +239,8 @@ def _translate_payload(data: dict, st: TurnLanguage) -> Optional[dict]:
 
     msg = data.get("bot_message")
     if isinstance(msg, str) and msg.strip():
-        data["bot_message"] = translate_markdown(provider, msg, "en", lang)
+        verbatim = (data.get("metadata") or {}).get("verbatim")
+        data["bot_message"] = _translate_around_verbatim(provider, msg, verbatim, lang)
         record["bot_message"] = data["bot_message"]
 
     # Variant chips are catalogue values ("Matte", 12"X24") — keep them exact.

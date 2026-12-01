@@ -109,6 +109,7 @@ class Intent(Enum):
     
     # Support
     HUMAN_HANDOFF          = "human_handoff"
+    PRIVACY_POLICY         = "privacy_policy"   # questions about MiraQ's privacy policy
 
 # ══════════════════════════════════════════════════════════════
 # OR PAIR — typed replacement for List[dict]
@@ -389,4 +390,4 @@ class ClassifiedResult:
     api_calls: List[WooAPICall] = field(default_factory=list)
     phase1_entities: Optional[ExtractedEntities] = None
     phase1_intent: Optional[Intent] = None
-    phase1_confidence: Optional[float] = None
+    phase1_confidence: Optional[float] = None
