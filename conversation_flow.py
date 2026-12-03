@@ -37,6 +37,9 @@ class FlowState(Enum):
     AWAITING_BULK_PRODUCT             = "awaiting_bulk_product"
     AWAITING_BULK_QUANTITY = "awaiting_bulk_quantity"
 
+    # ── Document or products? (doc_routing/choice.py) ──────────────────
+    AWAITING_DOC_OR_PRODUCTS = "awaiting_doc_or_products"
+
 _ORDER_FLOW_STATES = {
     FlowState.AWAITING_QUANTITY,
     FlowState.AWAITING_CART_CONFIRMATION,

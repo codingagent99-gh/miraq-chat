@@ -109,7 +109,6 @@ class Intent(Enum):
     
     # Support
     HUMAN_HANDOFF          = "human_handoff"
-    PRIVACY_POLICY         = "privacy_policy"   # questions about MiraQ's privacy policy
 
 # ══════════════════════════════════════════════════════════════
 # OR PAIR — typed replacement for List[dict]

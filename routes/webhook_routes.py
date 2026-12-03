@@ -13,6 +13,13 @@ POST /webhooks/woocommerce/<license_id>/support-push
     daily sweep reads the same block from the plugin's branding route.
     Signed with purpose "support-push".
 
+POST /webhooks/woocommerce/<license_id>/docs-push
+    The plugin's Store Info tab fires this after a save, and again (at most
+    once a minute) when one of the chosen pages is edited. The body carries
+    no page content: the backend re-reads the public miraq/v1/store-docs
+    route itself (store_docs/fetch.py). Same daily-sweep fallback.
+    Signed with purpose "docs-push".
+
 Catalog push (the reference's /catalog-push) is deliberately NOT here — per
 the conversion plan's D2 it is adopted only if a tenant's host WAFs
 backend-initiated WooCommerce calls; the catalog-version probe covers
@@ -120,3 +127,26 @@ def woocommerce_support_push(license_id):
         f"usable={saved.usable}"
     )
     return jsonify({"status": "ok"}), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/docs-push", methods=["POST"])
+def woocommerce_docs_push(license_id):
+    tenant_row = g.__dict__.get("tenant")
+    if tenant_row is None:
+        return jsonify({"error": "unknown tenant"}), 404
+
+    if license_id != tenant_row.license_id:
+        logger.warning(
+            f"DocsPush: path/header tenant mismatch | path={license_id!r} "
+            f"header={tenant_row.license_id!r}"
+        )
+        return jsonify({"error": "tenant mismatch"}), 400
+
+    if not _verify_store(tenant_row, "docs-push"):
+        logger.warning(f"DocsPush: invalid credentials | tenant={license_id}")
+        return jsonify({"error": "unauthorized"}), 401
+
+    from store_docs.fetch import fetch_and_store_store_docs
+    if fetch_and_store_store_docs(tenant_row, reason="push"):
+        return jsonify({"status": "ok"}), 200
+    return jsonify({"status": "not updated"}), 502

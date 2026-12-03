@@ -12,8 +12,7 @@ from handlers.handoff_handler import (
     is_resume_after_handoff,
     handle_resume_after_handoff,
 )
-from handlers.policy_handler import handle_policy_question
-from policy_search import is_privacy_question
+from doc_routing.route import route_documents
 from api_builder.store_helpers import attr_slug_for_label
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, request, jsonify, g
@@ -2267,6 +2266,25 @@ def chat():
 
         _wipe_stale_cart(conversation, user_context, current_flow_state)
 
+        # ── Document-or-products answer ──────────────────────────────────────
+        # Last turn the message fitted both a document and the catalog, and we
+        # asked which they meant (doc_routing/choice.py). Always back to idle.
+        _skip_doc_routing = False
+        if current_flow_state == FlowState.AWAITING_DOC_OR_PRODUCTS:
+            from doc_routing.choice import resolve as resolve_doc_choice
+            from handlers.document_handler import respond as document_respond
+            _doc_choice, _doc_value = resolve_doc_choice(message, user_context)
+            current_flow_state         = FlowState.IDLE
+            conversation.flow_state    = FlowState.IDLE.value
+            user_context["flow_state"] = FlowState.IDLE.value
+            conversation.context_data  = user_context
+            flag_modified(conversation, "context_data")
+            if _doc_choice == "document":
+                return _ft(document_respond(conversation, page, start_time, _doc_value))
+            if _doc_choice == "products":
+                message = _doc_value          # their original question, as a shopping request
+                _skip_doc_routing = True
+
         # ── Bare cancel in IDLE / AWAITING_ANYTHING_ELSE ──────────────────────
         # conversation_flow's escape hatch deliberately skips these two states,
         # and they are exactly the two states where typo correction runs — so
@@ -2431,17 +2449,6 @@ def chat():
         # state machine so it works from any state.
         if is_resume_after_handoff(message):
             return _finalize_turn(conversation, handle_resume_after_handoff(conversation, page, start_time))
-
-        # ── Privacy policy intercept ──
-        # Questions about MiraQ's own privacy policy, answered by quoting it
-        # (policy_search/, handlers/policy_handler.py). Below the handoff
-        # checks so "talk to a person about my data" still reaches a person;
-        # above the flow state machine so it works mid-order, and flow state
-        # is left as it was. None = policy copy not loaded: carry on as before.
-        if is_privacy_question(message):
-            resp = handle_policy_question(conversation, page, start_time, message)
-            if resp is not None:
-                return _finalize_turn(conversation, resp)
 
         # ── Step 0.5: Suggestion retry (early exit) ──
         sr_resp = handle_suggestion_retry(body, message, str(conversation.id), customer_id, page, start_time)
@@ -2677,6 +2684,27 @@ def chat():
             entities.product_name = user_context.get("pending_product_name")
             confidence            = 1.0
 
+        # ── Step 3.5: Document questions ──
+        # Answers from our documents and the store's own, by quoting them
+        # (doc_routing/). Per-store switch: off | shadow (log only) | on.
+        # None = not a document question, or off/shadow, or any error: the
+        # message carries on below exactly as before.
+        if (
+            not _resolve_variant and not _clarification_resolved
+            and not _skip_classification and not _skip_doc_routing
+            and not message.startswith("__")
+        ):
+            import timing_logger
+            with timing_logger.stage("doc_routing"):
+                _doc_resp = route_documents(
+                    tenant=getattr(g, "tenant", None), store_loader=store_loader,
+                    conversation=conversation, message=message, intent=intent,
+                    entities=entities, confidence=confidence,
+                    flow_state=current_flow_state, page=page, start_time=start_time,
+                )
+            if _doc_resp is not None:
+                return _ft(_doc_resp)
+
         # ── Step 4: LLM fallback ──
         session_history = history_for_llm(conversation.messages[-4:-1])
 
@@ -2713,10 +2741,6 @@ def chat():
         # paths produce an identical card.
         if intent == Intent.HUMAN_HANDOFF:
             return _ft(handle_human_handoff(conversation, page, start_time))
-        # ── Privacy policy (LLM-resolved) ──
-        # Same pattern: phrasings the intercept's rules missed.
-        if intent == Intent.PRIVACY_POLICY:
-            return _ft(handle_policy_question(conversation, page, start_time, message, from_llm=True))
 
         # ── Step 4.5: Same-value attribute collision check ──────────────────
         # Any two (or more) attributes can independently end up holding the EXACT
@@ -3537,4 +3561,4 @@ def chat():
             "bot_message": error_msg.content,
             "products":    [],
             "suggestions": ["Start over", "Browse Products"],
-        }), 500
+        }), 500

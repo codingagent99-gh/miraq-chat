@@ -43,6 +43,10 @@ _NUMBERED_RE = re.compile(r"^\s*(\d{1,2}(?:\.\d{1,2})*)\.?\s+(\S.*)$")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _UPDATED_RE = re.compile(r"(?i)last\s+(?:updated|modified|revised)\s*(?:on)?\s*[:\-–]?\s*"
                          r"([A-Za-z0-9 ,]{4,30}?\d{4})")
+# A paragraph that starts with a typed bullet ("• BigRock: …") is a list item:
+# Word files often use typed bullets instead of a real list.
+_TYPED_BULLET_RE = re.compile(r"^\s*[•·▪◦‣●○■□➢➤✓✔]\s*")
+
 _SKIP_TAGS = {"header", "footer", "nav", "aside", "form", "script", "style", "noscript", "svg",
               "button", "select", "template"}
 _SKIP_CLASS_RE = re.compile(r"(?i)(?:^|[\s_-])(?:header|footer|menu|nav|navbar|sidebar|widget|"
@@ -165,7 +169,21 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60]
 
 
-def build_policy(blocks, full_text: str, url: str) -> dict:
+def build_policy(blocks, full_text: str, url: str, default_title: Optional[str] = None) -> dict:
+    """Blocks -> the JSON shape in policy_search/document.py.
+
+    Two layouts:
+      numbered    some heading starts with a number ("1. Introduction"): the
+                  privacy-policy layout — numbered sections, unnumbered
+                  subheadings under them, text before section 1 ignored.
+      plain       no numbered headings (most documents): every heading starts
+                  a section; text before the first heading is an "intro"
+                  section. A document with no headings at all is one section.
+    A Word "Title" paragraph ("t") names the document and is never a section.
+    """
+    if not any(k == "h" and _NUMBERED_RE.match(t) for k, t, _ in blocks):
+        return _build_plain(blocks, full_text, url, default_title)
+
     sections: List[dict] = []
     current: Optional[dict] = None
     last_numbered_top: Optional[str] = None
@@ -180,6 +198,9 @@ def build_policy(blocks, full_text: str, url: str) -> dict:
         list_buf = []
 
     for kind, text, anchor in blocks:
+        if kind == "t":
+            title = title or text
+            continue
         if kind == "h":
             m = _NUMBERED_RE.match(text)
             if m:
@@ -206,6 +227,8 @@ def build_policy(blocks, full_text: str, url: str) -> dict:
                            "parent": parent, "paragraphs": []}
                 pending_unnumbered.append(current)
         elif current is not None:
+            if kind == "p" and _TYPED_BULLET_RE.match(text):
+                kind, text = "li", _TYPED_BULLET_RE.sub("", text)
             if kind == "li":
                 list_buf.append(text)
             else:
@@ -234,7 +257,7 @@ def build_policy(blocks, full_text: str, url: str) -> dict:
 
     updated = _UPDATED_RE.search(full_text)
     return {
-        "title": title or "MiraQ Shopper Privacy Policy",
+        "title": title or default_title or "MiraQ Shopper Privacy Policy",
         "url": url,
         "last_updated": updated.group(1).strip() if updated else None,
         "contact_email": contact,
@@ -242,11 +265,66 @@ def build_policy(blocks, full_text: str, url: str) -> dict:
     }
 
 
+def _build_plain(blocks, full_text: str, url: str, default_title: Optional[str]) -> dict:
+    title: Optional[str] = None
+    sections: List[dict] = []
+    seen: dict = {}
+    current = {"id": "intro", "number": None, "title": "", "heading": "", "anchor": None,
+               "parent": None, "paragraphs": []}
+    list_buf: List[str] = []
+
+    def flush_list():
+        nonlocal list_buf
+        if list_buf:
+            current["paragraphs"].append("\n".join(f"- {x}" for x in list_buf))
+        list_buf = []
+
+    def close():
+        flush_list()
+        if current["paragraphs"]:
+            sections.append(current)
+
+    for kind, text, anchor in blocks:
+        if kind == "t":
+            title = title or text
+            continue
+        if kind == "h":
+            close()
+            base = _slug(text) or "section"
+            seen[base] = seen.get(base, 0) + 1
+            sid = base if seen[base] == 1 else f"{base}-{seen[base]}"
+            current = {"id": sid, "number": None, "title": text.rstrip(":"), "heading": text,
+                       "anchor": anchor, "parent": None, "paragraphs": []}
+            continue
+        if kind == "p" and _TYPED_BULLET_RE.match(text):
+            kind, text = "li", _TYPED_BULLET_RE.sub("", text)
+        if kind == "li":
+            list_buf.append(text)
+        else:
+            flush_list()
+            current["paragraphs"].append(text)
+    close()
+
+    name = title or default_title or "Document"
+    for s in sections:
+        if s["id"] == "intro":
+            s["title"] = s["heading"] = name     # untitled opening: named after the document
+    found = _EMAIL_RE.search(full_text)
+    updated = _UPDATED_RE.search(full_text)
+    return {
+        "title": name,
+        "url": url,
+        "last_updated": updated.group(1).strip() if updated else None,
+        "contact_email": found.group(0).rstrip(".") if found else None,
+        "sections": sections,
+    }
+
+
 def check(policy: dict) -> List[str]:
+    """What looks wrong with a parsed document (empty list = usable)."""
     problems = []
-    numbered = [s for s in policy["sections"] if s["number"]]
-    if not numbered:
-        problems.append("no numbered sections found — is this the right page/format?")
+    if not policy["sections"]:
+        problems.append("no text found — is this the right file/format?")
     for s in policy["sections"]:
         if not s["paragraphs"] and not any(c["parent"] == s["id"] for c in policy["sections"]):
             problems.append(f"section {s['id']} ({s['title']!r}) has no text")
@@ -396,7 +474,7 @@ def blocks_from_docx(path: str) -> Tuple[List[Tuple[str, str, Optional[str]]], s
             blocks.append(("li" if auto_numbered else "p", text, None))
             continue
         if level == 0:
-            blocks.append(("h", text, None))      # Title: never a section
+            blocks.append(("t", text, None))      # Title: the document's name, never a section
             continue
 
         typed = _NUMBERED_RE.match(text)
@@ -417,7 +495,7 @@ def blocks_from_docx(path: str) -> Tuple[List[Tuple[str, str, Optional[str]]], s
 
 # ── one entry point ──────────────────────────────────────────────────────────
 
-def load_source(path: str, public_url: str) -> dict:
+def load_source(path: str, public_url: str, default_title: Optional[str] = None) -> dict:
     """Read a policy file (format by extension) into the JSON shape. Not checked."""
     ext = os.path.splitext(path)[1].lower()
     if ext == ".docx":
@@ -430,4 +508,4 @@ def load_source(path: str, public_url: str) -> dict:
             blocks, full = blocks_from_text(f.read())
     else:
         raise ValueError(f"unsupported policy file type {ext!r} (use .docx, .html or .txt)")
-    return build_policy(blocks, full, public_url)
+    return build_policy(blocks, full, public_url, default_title)

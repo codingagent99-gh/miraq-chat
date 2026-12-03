@@ -444,15 +444,14 @@ def build_turn(data: dict, max_products: int, store_url: str = "",
 
     bot_message = data.get("bot_message") or ""
 
-    # Privacy-policy answers (handlers/policy_handler.py): the policy link as
-    # a button, and its "Read the full privacy policy: …" line dropped from the
-    # text (removing only the link would leave the label hanging). The quote
-    # itself is unchanged.
-    policy = (data.get("metadata") or {}).get("policy") or {}
-    if data.get("intent") == "privacy_policy" and policy.get("url"):
-        links.append(LinkButton(label="Read the full privacy policy", url=policy["url"],
-                                short_label="Privacy policy"))
-        bot_message = "\n".join(l for l in bot_message.split("\n") if policy["url"] not in l)
+    # Document answers (handlers/document_handler.py): the "Read more" link
+    # becomes a button and its line is dropped from the text (removing only
+    # the link would leave the label hanging). The quote itself is unchanged.
+    doc_btn = ((data.get("metadata") or {}).get("document") or {}).get("button") or {}
+    if data.get("intent") == "document_question" and doc_btn.get("url"):
+        links.append(LinkButton(label=doc_btn.get("label") or "Read more", url=doc_btn["url"],
+                                short_label=doc_btn.get("short") or "Read more"))
+        bot_message = "\n".join(l for l in bot_message.split("\n") if doc_btn["url"] not in l)
         bot_message = re.sub(r"\n{3,}", "\n\n", bot_message).strip()
 
     if data.get("orders"):

@@ -101,6 +101,7 @@ def _per_tenant_tables():
     from models.shopify_order_confirmation import ShopifyOrderConfirmation
     from models.channel_link import ChannelLink, ChannelLinkRequest
     from models.customer_visit import CustomerVisit
+    from models.store_document import StoreDocument
 
     return [
         Conversation.__table__,
@@ -110,6 +111,7 @@ def _per_tenant_tables():
         ChannelLink.__table__,
         ChannelLinkRequest.__table__,
         CustomerVisit.__table__,
+        StoreDocument.__table__,
     ]
 
 

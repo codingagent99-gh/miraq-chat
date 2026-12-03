@@ -185,6 +185,24 @@ class RefreshScheduler:
         except Exception as e:
             logger.error(f"RefreshScheduler: widget branding sweep failed | {e}", exc_info=True)
 
+        # ── Store Info pages (shipping / returns / FAQ) ─────────────────────
+        # Same gating idea as branding: is_store_docs_stale() lets each store
+        # through once per 24h (WooCommerce stores only). The plugin's
+        # docs-push makes edits show up sooner; this catches lost pushes.
+        try:
+            with self._app.app_context():
+                from models import Tenant
+                from store_docs.fetch import fetch_and_store_store_docs, is_store_docs_stale
+
+                for tenant in Tenant.query.filter(
+                    Tenant.status == "active",
+                    Tenant.archived_at.is_(None),
+                ).all():
+                    if is_store_docs_stale(tenant):
+                        fetch_and_store_store_docs(tenant, reason="sweep")
+        except Exception as e:
+            logger.error(f"RefreshScheduler: store docs sweep failed | {e}", exc_info=True)
+
         # ── Drop databases of long-archived tenants ─────────────────────────
         # The deferred half of teardown. Rows stay for audit with db_name
         # intact; only the physical database goes. Tenants whose database is

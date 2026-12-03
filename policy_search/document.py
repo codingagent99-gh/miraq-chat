@@ -91,6 +91,8 @@ class PolicyDoc:
         Until then a text fragment (#:~:text=) scrolls to the heading in
         Chrome, Edge and Safari; other browsers just open the top of the page.
         """
+        if not self.url:
+            return ""
         if section is None:
             return self.url
         base = self.url.split("#", 1)[0]
@@ -110,8 +112,8 @@ def parse_policy(raw: dict) -> PolicyDoc:
     if not isinstance(raw, dict):
         raise PolicyDocError("top level is not an object")
     url = str(raw.get("url") or "").strip()
-    if not url.startswith("https://"):
-        raise PolicyDocError("url missing or not https")
+    if url and not url.startswith("https://"):
+        raise PolicyDocError("url is not https")      # empty = no public page (quoted without a link)
 
     sections: List[Section] = []
     seen = set()
