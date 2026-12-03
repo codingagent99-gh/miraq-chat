@@ -1,0 +1,282 @@
+{
+  "title": "MiraQ Shopper Agent Privacy Policy",
+  "url": "https://silfratech.com/miraq-shopper-privacy-policy/",
+  "last_updated": null,
+  "contact_email": "info@silfratech.com",
+  "sections": [
+    {
+      "id": "1",
+      "number": "1",
+      "title": "Introduction",
+      "heading": "1. Introduction",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "This Privacy Policy explains how Silfra Digital Transformation Services Pvt Ltd, operating as SILFRA DIGITAL (\"Silfra\", \"we\", \"our\" or \"us\"), handles personal information in connection with MiraQ Shopper Agent (\"MiraQ\"), an AI shopping assistant for online stores. MiraQ is available as a WordPress plugin for WooCommerce stores and as a Shopify app.",
+        "In this policy, a \"store owner\" is a business that installs MiraQ, and a \"shopper\" is anyone who uses the MiraQ chat on that store. This policy does not replace the store's own privacy policy, which shoppers should also read."
+      ]
+    },
+    {
+      "id": "1-two-categories-of-data-and-our-different-roles",
+      "number": null,
+      "title": "Two categories of data, and our different roles",
+      "heading": "Two categories of data, and our different roles",
+      "anchor": null,
+      "parent": "1",
+      "paragraphs": [
+        "- Store data: information about store owners and their stores. Silfra decides how this is used.\n- Shopper data: chats, and details of signed-in shoppers, on a store that uses MiraQ. The store owner controls this data, and Silfra processes it on the store owner's behalf (Section 17)."
+      ]
+    },
+    {
+      "id": "2",
+      "number": "2",
+      "title": "Information we collect",
+      "heading": "2. Information we collect",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": []
+    },
+    {
+      "id": "2-information-you-provide",
+      "number": null,
+      "title": "Information you provide",
+      "heading": "Information you provide",
+      "anchor": null,
+      "parent": "2",
+      "paragraphs": [
+        "- Store owners: the store's web address; licence details for paid plans; the logo and footer text chosen for the chat (WordPress); the access you approve when installing MiraQ on Shopify; and anything you send us when you contact support.\n- Shoppers: the messages you type in the chat. The chat asks you to turn on the AI chat first, and nothing you type is sent to us before you do. Please do not share passwords, payment card details or other sensitive information in the chat."
+      ]
+    },
+    {
+      "id": "2-information-collected-automatically",
+      "number": null,
+      "title": "Information collected automatically",
+      "heading": "Information collected automatically",
+      "anchor": null,
+      "parent": "2",
+      "paragraphs": [
+        "- Technical information: when a store page with the chat loads, and while it stays open, your browser contacts our servers. We receive technical information such as your IP address and browser type.\n- Account details of signed-in shoppers: if you are signed in to the store, we receive your customer account number (and, on WordPress stores, your email address), so the chat can show your own orders and continue your earlier conversations. If you are not signed in, you chat as a guest.\n- Chat history: your conversations, when you last used the chat, and orders placed from it.\n- Service records: our servers keep records of requests, errors and performance, which may include IP addresses and parts of chat messages.\n- Browser storage: a few small items kept in your browser (Section 4)."
+      ]
+    },
+    {
+      "id": "2-information-from-the-store",
+      "number": null,
+      "title": "Information from the store",
+      "heading": "Information from the store",
+      "anchor": null,
+      "parent": "2",
+      "paragraphs": [
+        "- Product catalog: products, prices, stock and images. We keep a copy so the chat can answer quickly.\n- Your orders: when you ask about your orders, we read your own orders from the store, including items, status, totals and where they are being delivered. We only ever show you your own orders.\n- Shopify stores: notices of paid orders, used only to confirm orders placed from the chat; which products sell most, without any customer details; and whether the chat is switched on in the store's theme.\n- Privacy requests: Shopify passes us shoppers' data access and deletion requests for its stores (Section 9).",
+        "What we do not collect: payment card details or passwords. Checkout always happens in the store's own checkout. MiraQ cannot place orders or change customer accounts."
+      ]
+    },
+    {
+      "id": "3",
+      "number": "3",
+      "title": "How we use your information",
+      "heading": "3. How we use your information",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "- To answer shoppers' questions about products and help them shop.\n- To show signed-in shoppers their orders, reorders, earlier chats and what is new in the store.\n- To send shoppers to the store's own checkout with the items they chose.\n- To set up stores, check licences and apply plan limits.\n- To let Shopify store owners read their store's chats in the MiraQ app.\n- To respond to privacy requests.\n- To keep MiraQ secure and working, fix problems and provide support.\n- To meet legal obligations.",
+        "Where laws such as the GDPR apply, we rely on providing our service to the store owner, our legitimate interest in running a secure service, and our legal obligations.",
+        "We do not sell personal information, use it for advertising or build marketing profiles. AI answers can be wrong, so please check important details such as prices, stock and delivery with the store."
+      ]
+    },
+    {
+      "id": "3-ai-providers-and-model-training",
+      "number": null,
+      "title": "AI providers and model training",
+      "heading": "AI providers and model training",
+      "anchor": null,
+      "parent": "3",
+      "paragraphs": [
+        "Most messages are handled by our own software. When it cannot understand a message, or a product search finds nothing, we send a limited part of the conversation to Mistral AI (France) for help. Before sending, we remove email addresses, phone numbers and card numbers. Mistral never receives account details, order records, payment details or the store's catalog, but other details typed into a message, such as a name or address, may still be included.",
+        "Mistral handles this data under its own privacy policy and data processing terms. We do not use shopper conversations or store data to train AI models. Translation, where a store uses it, happens on our own servers."
+      ]
+    },
+    {
+      "id": "3-aggregated-and-anonymized-usage-metrics",
+      "number": null,
+      "title": "Aggregated and anonymized usage metrics",
+      "heading": "Aggregated and anonymized usage metrics",
+      "anchor": null,
+      "parent": "3",
+      "paragraphs": [
+        "We use totals that identify no one, such as the number of questions per store and response times, to run and improve MiraQ."
+      ]
+    },
+    {
+      "id": "4",
+      "number": "4",
+      "title": "Cookies and tracking",
+      "heading": "4. Cookies and tracking",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "MiraQ sets no cookies of its own and does no advertising or cross-site tracking. The chat keeps a few small items in your browser, such as a reference to your current conversation, your AI chat choice and which panel was open, so it keeps its place as you browse. During checkout in the chat on WooCommerce stores, it can also keep the name and address you are typing until you close the tab. It never stores your email address or phone number there.",
+        "You can turn the AI chat off at any time and clear these items in your browser settings. The store's own cookies are covered by the store's privacy policy."
+      ]
+    },
+    {
+      "id": "5",
+      "number": "5",
+      "title": "Sharing of information",
+      "heading": "5. Sharing of information",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "We share personal information only as needed to run MiraQ:",
+        "- Mistral AI: AI help, as described in Section 3.\n- BigRock: hosts our servers in Mumbai, India.\n- Cloudflare: protects and delivers traffic to our servers.\n- Shopify: for Shopify stores, chat traffic passes through Shopify.\n- The store owner: Shopify store owners can read their store's chats in the MiraQ app.",
+        "Your browser may also load fonts from Google, use its own voice-to-text service if you use the microphone, and open WhatsApp if you choose a WhatsApp support link. We do not receive what these services collect.",
+        "We may also share information with a buyer if our business is sold, and with authorities as described in Section 11."
+      ]
+    },
+    {
+      "id": "6",
+      "number": "6",
+      "title": "International data transfers",
+      "heading": "6. International data transfers",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "Our servers are in Mumbai, India, so information is stored in India wherever the store or shopper is located. Cloudflare, Mistral AI and Shopify may process it in other countries. Where the law requires, we rely on the safeguards in our providers' terms."
+      ]
+    },
+    {
+      "id": "7",
+      "number": "7",
+      "title": "Data retention",
+      "heading": "7. Data retention",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "- Chats: deleted after 30 days.\n- Service records: deleted after about 30 days.\n- When a store removes MiraQ: we stop straight away, delete our copy of the catalog and the store's access, and permanently delete the store's chat data after a 7-day grace period (on Shopify, usually after about 2 days, when Shopify asks us to). On WordPress this starts when the plugin is deleted, not just deactivated.\n- Basic store record: the store's address, licence and plan are kept for licence and audit purposes. Email us to have it removed.",
+        "We may keep information longer where the law requires it or to resolve disputes."
+      ]
+    },
+    {
+      "id": "8",
+      "number": "8",
+      "title": "Data security",
+      "heading": "8. Data security",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "We protect information with encrypted connections, encrypted storage of store access, checks that confirm a shopper's identity before showing their orders, separate storage for each store's data, and limited staff access. No system is completely secure, and store owners are responsible for protecting their own store accounts."
+      ]
+    },
+    {
+      "id": "9",
+      "number": "9",
+      "title": "Your privacy rights and choices",
+      "heading": "9. Your privacy rights and choices",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "Depending on where you live, you may have the right to access, correct, delete or get a copy of your personal information, to object to or restrict its use, and to withdraw consent.",
+        "To make a request, contact the store you used or email us at info@silfratech.com, saying which store you used. On Shopify stores, requests you make to the store reach us automatically. We may need to verify your identity before acting.",
+        "You can also turn the AI chat off, chat as a guest, or clear your browser data at any time. Store owners can remove MiraQ at any time to delete their store's data (Section 7)."
+      ]
+    },
+    {
+      "id": "10",
+      "number": "10",
+      "title": "Complaints and inquiries",
+      "heading": "10. Complaints and inquiries",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "If you have a question or complaint about how we handle personal information, email info@silfratech.com first. We will respond within the time the law requires. You can also complain to the data protection authority where you live."
+      ]
+    },
+    {
+      "id": "11",
+      "number": "11",
+      "title": "Legal compliance and disclosure to authorities",
+      "heading": "11. Legal compliance and disclosure to authorities",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "We may disclose personal information when the law requires it, such as in response to a valid court order, or when needed to protect our rights, the security of the service or someone's safety. We disclose only what is required."
+      ]
+    },
+    {
+      "id": "12",
+      "number": "12",
+      "title": "Children's privacy",
+      "heading": "12. Children's privacy",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "MiraQ is not directed at children under 13, or the higher age that applies where they live, and we do not knowingly collect their information. If you believe a child has used the chat, contact us and we will delete the data."
+      ]
+    },
+    {
+      "id": "13",
+      "number": "13",
+      "title": "Third-party links",
+      "heading": "13. Third-party links",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "The chat may link to other pages, such as the store's product pages and checkout, Shopify's checkout or WhatsApp. Their privacy practices are not covered by this policy."
+      ]
+    },
+    {
+      "id": "14",
+      "number": "14",
+      "title": "Automated decision-making and profiling",
+      "heading": "14. Automated decision-making and profiling",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "MiraQ's replies are generated automatically, but MiraQ only answers shopping questions. It makes no decisions with legal or similarly significant effects on you, and it does not profile you for marketing. Prices, stock and orders always come from the store."
+      ]
+    },
+    {
+      "id": "15",
+      "number": "15",
+      "title": "Do Not Track and opt-out mechanisms",
+      "heading": "15. Do Not Track and opt-out mechanisms",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "MiraQ does not track you across websites or use your information for advertising, so there is no such tracking to turn off in response to Do Not Track or similar browser signals. You can opt out of the AI chat at any time using the switch in the chat."
+      ]
+    },
+    {
+      "id": "16",
+      "number": "16",
+      "title": "Changes to this policy",
+      "heading": "16. Changes to this policy",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "We may update this policy from time to time. We will post the new version on this page with a new \"Last updated\" date and, where the law requires, give further notice."
+      ]
+    },
+    {
+      "id": "17",
+      "number": "17",
+      "title": "Our role as a data processor",
+      "heading": "17. Our role as a data processor",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "For shopper data, Silfra acts as a processor for the store owner. We use that data only to provide MiraQ to the store, keep it confidential and secure, and help the store owner respond to shoppers' privacy requests. Store owners are responsible for telling their shoppers that MiraQ is in use and for meeting their own legal obligations. Store owners who need a data processing agreement can contact us."
+      ]
+    },
+    {
+      "id": "18",
+      "number": "18",
+      "title": "Contact us",
+      "heading": "18. Contact us",
+      "anchor": null,
+      "parent": null,
+      "paragraphs": [
+        "- Company: Silfra Digital Transformation Services Pvt Ltd\n- Address: 198 CMH Road, 2nd Floor, Indiranagar 2nd Stage, Bangalore 560038, India\n- Email: info@silfratech.com\n- Website: https://silfratech.com/"
+      ]
+    }
+  ]
+}

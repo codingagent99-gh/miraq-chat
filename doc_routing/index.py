@@ -31,6 +31,7 @@ class DocMatch:
     d: float                    # best meaning-based similarity of the question to this passage
     paragraphs: List[str]       # the continuous run to quote
     top_titles: List[str]       # best few passages, for the tie-breaker prompt
+    peak: float = 0.0           # how far the best passage stands out: d - median over all passages
 
 
 class DocIndex:
@@ -69,14 +70,22 @@ class DocIndex:
     def unit_of_row(self, r: int) -> int:
         return self.rows[r][0]
 
-    def best(self, question: str, q_vec) -> Optional[DocMatch]:
+    def best(self, question: str, q_vec, *, use_titles: bool = True,
+             bm25_weight: Optional[float] = None) -> Optional[DocMatch]:
+        """use_titles / bm25_weight: only eval_routing.py changes these, to
+        compare scoring options; chat uses the defaults."""
         import numpy as np
+        bw = config.BM25_WEIGHT if bm25_weight is None else bm25_weight
         sims = self.vectors @ q_vec                                    # (R,)
         n_units = len(self.units)
         unit_sim = np.full(n_units, -1.0, dtype="float32")
-        for r, (u, _) in enumerate(self.rows):
-            if sims[r] > unit_sim[u]:
+        for r, (u, p) in enumerate(self.rows):
+            if (use_titles or p >= 0) and sims[r] > unit_sim[u]:
                 unit_sim[u] = sims[r]
+        if not use_titles:                     # a unit with no paragraph rows keeps its title
+            for r, (u, p) in enumerate(self.rows):
+                if p < 0 and unit_sim[u] < -0.5:
+                    unit_sim[u] = sims[r]
 
         # exact words (BM25), scaled 0..1 within this question, as a small tie-breaking bonus
         bm = self._bm25.scores(question)
@@ -89,7 +98,7 @@ class DocIndex:
             u = self.rows[r][0]
             unit_bonus[u] = max(unit_bonus[u], b)
 
-        combined = unit_sim + config.BM25_WEIGHT * unit_bonus
+        combined = unit_sim + bw * unit_bonus
         order = list(np.argsort(-combined))
         best_u = int(order[0])
         unit = self.units[best_u]
@@ -97,7 +106,7 @@ class DocIndex:
         para_scores = [0.0] * len(unit.paragraphs)
         for r, (u, p) in enumerate(self.rows):
             if u == best_u and p >= 0:
-                para_scores[p] = float(sims[r]) + config.BM25_WEIGHT * para_bonus.get(r, 0.0)
+                para_scores[p] = float(sims[r]) + bw * para_bonus.get(r, 0.0)
         # the passage title matching (an FAQ question) speaks for its whole answer
         paragraphs = pick_window(unit.paragraphs, para_scores)
 
@@ -105,7 +114,8 @@ class DocIndex:
         for u in order[:3]:
             t = self.units[int(u)]
             top_titles.append(f"{t.doc_title}: {t.title}")
-        return DocMatch(unit=unit, d=float(unit_sim[best_u]), paragraphs=paragraphs, top_titles=top_titles)
+        return DocMatch(unit=unit, d=float(unit_sim[best_u]), paragraphs=paragraphs, top_titles=top_titles,
+                        peak=float(unit_sim[best_u] - np.median(unit_sim)))
 
 
 def catalog_phrases(loader, limit: int = None) -> List[str]:
