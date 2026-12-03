@@ -3050,8 +3050,8 @@ def chat():
                 _ungrouped = _matched_cats - _already_grouped
 
                 entities.clear_categories()
-                for g in _preserved_groups:
-                    entities.add_category_group(g)
+                for grp in _preserved_groups:
+                    entities.add_category_group(grp)
                 if _ungrouped:
                     entities.add_category_group(_ungrouped)
                 logger.debug(f"[CAT_GROUP_TRACE] after: category_groups={entities.category_groups}")
@@ -3561,4 +3561,4 @@ def chat():
             "bot_message": error_msg.content,
             "products":    [],
             "suggestions": ["Start over", "Browse Products"],
-        }), 500
+        }), 500
