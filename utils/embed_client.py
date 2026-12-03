@@ -11,7 +11,7 @@ None on ANY problem (service down, slow, bad answer). Callers treat None as
 "routing unavailable" and carry on as if document routing were off.
 
 Env:
-    EMBED_SERVICE_URL       default http://127.0.0.1:5019
+    EMBED_SERVICE_URL       default http://127.0.0.1:5022
     EMBED_QUERY_TIMEOUT_S   default 1.0   (one shopper message, on the request path)
     EMBED_BULK_TIMEOUT_S    default 30    (indexing documents / catalog, off the request path)
 """
@@ -30,7 +30,7 @@ from chat_logger import get_logger
 
 logger = get_logger("miraq_chat")
 
-SERVICE_URL = os.getenv("EMBED_SERVICE_URL", "http://127.0.0.1:5019").rstrip("/")
+SERVICE_URL = os.getenv("EMBED_SERVICE_URL", "http://127.0.0.1:5022").rstrip("/")
 QUERY_TIMEOUT = float(os.getenv("EMBED_QUERY_TIMEOUT_S", "1.0"))
 BULK_TIMEOUT = float(os.getenv("EMBED_BULK_TIMEOUT_S", "30"))
 BATCH = 256
