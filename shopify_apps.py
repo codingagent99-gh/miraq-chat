@@ -139,15 +139,19 @@ def callback_path(app: AppCredentials) -> str:
 
 def is_embedded(app: AppCredentials) -> bool:
     """
-    The public app is embedded in the Shopify admin (routes/shopify_admin.py).
-    Custom-distribution apps are not; their app page is /installed.
+    Every app is embedded in the Shopify admin (routes/shopify_admin.py): the
+    public app and the custom-distribution apps open the same React page, so
+    merchants see one UI whichever app they installed. A custom app's toml
+    therefore needs embedded = true, application_url = <base>/shopify/app and
+    use_legacy_install_flow = false, like the public app's.
 
     App Store review rejects an embedded app that also sends merchants to a
     standalone version of itself, so for an embedded app every "back to MiraQ"
-    must lead into the admin (admin_app_url), never to /installed. If a custom
-    app is ever embedded too, this is the one place to change.
+    must lead into the admin (admin_app_url), never to /installed. /installed
+    and /shopify/install/<client_id> stay for a custom app still deployed with
+    embedded = false; to bring that mode back, return `not app.custom` here.
     """
-    return not app.custom
+    return True
 
 
 def admin_app_url(shop: str, app: AppCredentials) -> str:

@@ -1,5 +1,6 @@
 """
-routes/shopify_admin.py — the embedded admin page of the public Shopify app.
+routes/shopify_admin.py — the embedded admin page of the Shopify apps
+(the public app and the custom-distribution apps share it).
 
 The app is embedded (embedded = true) and installed through Shopify managed
 installation (use_legacy_install_flow = false), so Shopify opens
@@ -47,8 +48,10 @@ create two tenants for one shop, so the install runs under a Postgres advisory
 lock per shop. A request that does not get the lock answers 202 "busy" and the
 page asks again a moment later.
 
-The custom-distribution apps are untouched: they stay non-embedded on
-/shopify/install/<client_id> and the /installed page.
+The custom-distribution apps use this same page (shopify_apps.is_embedded).
+Their toml has the same application_url (<base>/shopify/app); the page tells
+the apps apart by the `aud` of the id_token Shopify puts on the URL, and fills
+in that app's client id for App Bridge.
 
 CONFIG (.env)
   SHOPIFY_ADMIN_DIST    built page (default: <backend>/shopify-admin/dist)
@@ -117,7 +120,7 @@ _SHOP_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9\-]*\.myshopify\.com$")
 @shopify_admin_bp.route("/shopify/app", methods=["GET"])
 def admin_page():
     """
-    The built index.html, with the public app's client id filled in for App
+    The built index.html, with the opening app's client id filled in for App
     Bridge (<meta name="shopify-api-key">) and a CSP that lets only this
     store's admin frame it — required for embedded apps.
     """
@@ -129,7 +132,7 @@ def admin_page():
         logger.error(f"shopify admin: page not built — {index_path} is missing")
         return jsonify({"error": "admin page is not deployed"}), 503
 
-    client_id = public_app().client_id
+    client_id = _page_client_id()
     if not client_id:
         logger.error("shopify admin: SHOPIFY_CLIENT_ID is not set")
         return jsonify({"error": "app not configured"}), 500
@@ -148,6 +151,29 @@ def admin_page():
     resp.headers["Content-Security-Policy"] = f"frame-ancestors {ancestors};"
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+def _page_client_id() -> str:
+    """
+    Which app's client id App Bridge needs. All apps share this URL, so it
+    comes from the id_token Shopify adds when it opens the page (its `aud` is
+    the app's client id; verify_session_token checks the signature with that
+    app's secret). If the token is missing or stale (a reload after a minute),
+    fall back to the app the store is bound to, then the public app. A wrong
+    guess only makes App Bridge fail to start; nothing is served without a
+    valid session token on the JSON routes.
+    """
+    id_token = request.args.get("id_token") or ""
+    if id_token:
+        try:
+            _shop, app = verify_session_token(id_token)
+            return app.client_id
+        except SessionTokenError as e:
+            logger.info(f"shopify admin: page id_token not usable, using the store's app | {e}")
+    shop = (request.args.get("shop") or "").strip().lower()
+    if _SHOP_RE.match(shop):
+        return app_for_shop(shop).client_id
+    return public_app().client_id
 
 
 @shopify_admin_bp.route(f"/shopify/{_ASSETS_DIR}/<path:filename>", methods=["GET"])
