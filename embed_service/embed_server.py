@@ -127,4 +127,4 @@ if os.getenv("EMBED_PRELOAD", "true").lower() == "true":
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=int(os.getenv("EMBED_PORT", "5019")))
+    app.run(host="127.0.0.1", port=int(os.getenv("EMBED_PORT", "5022")))
