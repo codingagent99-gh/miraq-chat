@@ -12,7 +12,7 @@ module.exports = {
       name: "embed-service",
       script: "/home/apps/varchaswi/miraq-chat/.venv/bin/gunicorn",
       interpreter: "none",
-      args: "embed_server:app --bind 127.0.0.1:5019 --workers 1 --threads 4 --timeout 60",
+      args: "embed_server:app --bind 127.0.0.1:5022 --workers 1 --threads 4 --timeout 60",
       cwd: "/home/apps/varchaswi/miraq-chat-shopify-multi/embed_service",
       watch: false,
       autorestart: true,
@@ -21,8 +21,10 @@ module.exports = {
       kill_timeout: 5000,
       max_memory_restart: "600M",
       env: { PYTHONUNBUFFERED: "1", EMBED_THREADS: "2" },
-      error_file: "/home/apps/varchaswi/miraq-chat-shopify-multi/logs/embed-service-error.log",
-      out_file: "/home/apps/varchaswi/miraq-chat-shopify-multi/logs/embed-service-out.log",
+      error_file:
+        "/home/apps/varchaswi/miraq-chat-shopify-multi/logs/embed-service-error.log",
+      out_file:
+        "/home/apps/varchaswi/miraq-chat-shopify-multi/logs/embed-service-out.log",
       log_date_format: "YYYY-MM-DD HH:mm:ss",
     },
   ],

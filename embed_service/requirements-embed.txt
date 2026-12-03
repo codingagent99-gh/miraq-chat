@@ -1,0 +1,5 @@
+# Embedding service (embed_service/embed_server.py). Small ONNX model via
+# fastembed/onnxruntime; no torch. Installed into the shared virtualenv:
+#   /home/apps/varchaswi/miraq-chat/.venv/bin/pip install -r embed_service/requirements-embed.txt
+fastembed>=0.4,<1
+numpy
