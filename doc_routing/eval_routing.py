@@ -8,8 +8,9 @@ Run on the server, with the embedding service up, from the project folder:
     python -m doc_routing.eval_routing --all        # every question
     python -m doc_routing.eval_routing --llm        # let Mistral decide the unsure ones
 
-Uses the test fixtures (a sample privacy policy, a store's returns / shipping /
-FAQ pages, a tile catalog) plus labelled questions, and runs exactly the code
+Uses the sample documents in doc_routing/eval_fixtures/ (a sample privacy
+policy, a store's returns / shipping / FAQ pages), a tile catalog and
+labelled questions, and runs exactly the code
 chat uses: indexes, the store's learned calibration, the decision rule. It
 does not run the shopping classifier, so "both" (ask the shopper) never
 appears here; those messages count as "document".
@@ -28,6 +29,7 @@ os.environ.setdefault("ECOMMERCE_BACKEND", "woocommerce")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval_fixtures")
 
 # ── labelled questions ───────────────────────────────────────────────────────
 
@@ -96,13 +98,11 @@ def _units():
     from policy_search import document, source
     from store_docs.parse import parse_page
 
-    with open(os.path.join(ROOT, "policy_search", "tests", "fixtures", "sample_policy.html"), encoding="utf-8") as f:
+    with open(os.path.join(FIX, "sample_policy.html"), encoding="utf-8") as f:
         blocks, full = source.blocks_from_html(f.read())
     policy = document.parse_policy(source.build_policy(blocks, full, "https://example.com/privacy/"))
-    fix = os.path.join(ROOT, "store_docs", "tests", "fixtures")
-
     def page(kind, name, title):
-        with open(os.path.join(fix, name + ".html"), encoding="utf-8") as f:
+        with open(os.path.join(FIX, name + ".html"), encoding="utf-8") as f:
             return {"kind": kind, "title": title, "url": f"https://shop.test/{kind}/",
                     **parse_page(f.read(), title)}
     rows = [page("returns", "returns", "Refund and Returns Policy"),
