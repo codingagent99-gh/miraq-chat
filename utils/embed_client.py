@@ -11,7 +11,7 @@ None on ANY problem (service down, slow, bad answer). Callers treat None as
 "routing unavailable" and carry on as if document routing were off.
 
 Env:
-    EMBED_SERVICE_URL       default http://127.0.0.1:5022
+    EMBED_SERVICE_URL       default http://127.0.0.1:5019
     EMBED_QUERY_TIMEOUT_S   default 1.0   (one shopper message, on the request path)
     EMBED_BULK_TIMEOUT_S    default 30    (indexing documents / catalog, off the request path)
 """
@@ -30,7 +30,7 @@ from chat_logger import get_logger
 
 logger = get_logger("miraq_chat")
 
-SERVICE_URL = os.getenv("EMBED_SERVICE_URL", "http://127.0.0.1:5022").rstrip("/")
+SERVICE_URL = os.getenv("EMBED_SERVICE_URL", "http://127.0.0.1:5019").rstrip("/")
 QUERY_TIMEOUT = float(os.getenv("EMBED_QUERY_TIMEOUT_S", "1.0"))
 BULK_TIMEOUT = float(os.getenv("EMBED_BULK_TIMEOUT_S", "30"))
 BATCH = 256
@@ -50,10 +50,11 @@ def model_name() -> Optional[str]:
     return _model_name
 
 
-def _post(texts: List[str], timeout: float):
+def _post(texts: List[str], timeout: float, query: bool = False):
     global _down_until, _model_name
     import numpy as np
-    resp = requests.post(f"{SERVICE_URL}/embed", json={"texts": texts}, timeout=timeout)
+    resp = requests.post(f"{SERVICE_URL}/embed",
+                         json={"texts": texts, "kind": "query" if query else "passage"}, timeout=timeout)
     resp.raise_for_status()
     data = resp.json()
     vecs = np.asarray(data["vectors"], dtype="float32")
@@ -63,8 +64,12 @@ def _post(texts: List[str], timeout: float):
     return vecs
 
 
-def embed(texts: List[str], bulk: bool = False):
-    """(n, dim) vectors, or None if the service can't be used right now."""
+def embed(texts: List[str], bulk: bool = False, query: bool = False):
+    """(n, dim) vectors, or None if the service can't be used right now.
+
+    query=True for anything that plays the part of a shopper's message (the
+    message itself, and the calibration examples standing in for one);
+    documents and catalog entries are passages."""
     global _down_until
     if not texts:
         return None
@@ -73,7 +78,7 @@ def embed(texts: List[str], bulk: bool = False):
     try:
         import numpy as np
         timeout = BULK_TIMEOUT if bulk else QUERY_TIMEOUT
-        parts = [_post(texts[i:i + BATCH], timeout) for i in range(0, len(texts), BATCH)]
+        parts = [_post(texts[i:i + BATCH], timeout, query) for i in range(0, len(texts), BATCH)]
         return np.vstack(parts) if len(parts) > 1 else parts[0]
     except Exception as e:
         _down_until = time.time() + _RETRY_AFTER_S
@@ -92,7 +97,7 @@ def embed_query(text: str):
         if hit is not None:
             _qcache.move_to_end(key)
             return hit
-    vecs = embed([text])
+    vecs = embed([text], query=True)
     if vecs is None:
         return None
     vec = vecs[0]

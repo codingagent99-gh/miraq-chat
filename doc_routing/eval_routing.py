@@ -147,7 +147,7 @@ def main() -> int:
     cal = calibrate(docs, catalog)
     print(f"model={embed_client.model_name()}  passages={len(units)}  catalog={len(catalog.phrases)}")
     print(f"learned: threshold={cal.threshold:.3f} band=±{cal.band:.3f} floor={cal.floor:.3f} "
-          f"(own examples separate {cal.accuracy:.0%})\n")
+          f"(unrelated pairs: median {cal.unrelated_median:.3f}; own examples separate {cal.accuracy:.0%})\n")
 
     cases = ([(q, "document", ("miraq", sec)) for q, sec in PRIVACY.items()]
              + [(q, "document", ("store", h)) for q, h in STORE.items()]
@@ -177,7 +177,7 @@ def main() -> int:
                 ok = False
                 passage_note = f"  wrong passage (wanted {exp or src})"
         tally[(want, ok)] += 1
-        if args.all or not ok:
+        if args.all or not ok or want == "neither":
             mark = "ok " if ok else "BAD"
             print(f"{mark} want={want:<9} got={got:<10} d={d:.3f} s={s:.3f} x={d - s:+.3f} | {q!r}"
                   f" -> {m.unit.key if m else None}{passage_note}")

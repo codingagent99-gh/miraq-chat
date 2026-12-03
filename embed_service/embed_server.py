@@ -8,7 +8,12 @@ a large per-worker memory cost). One process here = one copy of the model,
 shared by every MiraQ backend on the server (miraq-multi, staging, shopify).
 
     GET  /health   -> {"status": "ok", "model": "...", "dim": 384}
-    POST /embed    {"texts": ["...", ...]} -> {"model": "...", "dim": 384, "vectors": [[...], ...]}
+    POST /embed    {"texts": ["...", ...], "kind": "query"|"passage"}
+                   -> {"model": "...", "dim": 384, "vectors": [[...], ...]}
+
+kind "query" (a shopper's message): the model's own retrieval instruction is
+put in front, as the model is trained to expect when a question is matched
+against passages. "passage" (default): the text as it is.
 
 Vectors are L2-normalised, so cosine similarity is a plain dot product.
 
@@ -22,6 +27,9 @@ Env:
     EMBED_THREADS      onnxruntime threads, default 2
     EMBED_MAX_TEXTS    per request, default 512
     EMBED_MAX_CHARS    per text (longer is cut), default 2000
+    EMBED_QUERY_PREFIX instruction put before "query" texts; default: the one
+                       the BGE English v1.5 models were trained with, none
+                       for other models
 
 Listens on 127.0.0.1 only (embed_service.config.js); nothing outside the
 server can reach it.
@@ -42,6 +50,11 @@ CACHE_DIR = os.getenv("EMBED_CACHE_DIR", os.path.join(HERE, "models"))
 THREADS = int(os.getenv("EMBED_THREADS", "2"))
 MAX_TEXTS = int(os.getenv("EMBED_MAX_TEXTS", "512"))
 MAX_CHARS = int(os.getenv("EMBED_MAX_CHARS", "2000"))
+_BGE_EN_PREFIX = "Represent this sentence for searching relevant passages: "
+QUERY_PREFIX = os.getenv(
+    "EMBED_QUERY_PREFIX",
+    _BGE_EN_PREFIX if MODEL_NAME.startswith("BAAI/bge-") and MODEL_NAME.endswith("-en-v1.5") else "",
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s embed: %(message)s")
 log = logging.getLogger("embed")
@@ -80,7 +93,8 @@ def _embed(texts):
 def health():
     try:
         _get_model()
-        return jsonify({"status": "ok", "model": MODEL_NAME, "dim": _dim})
+        return jsonify({"status": "ok", "model": MODEL_NAME, "dim": _dim,
+                        "query_prefix": bool(QUERY_PREFIX)})
     except Exception as e:  # model missing / failed to load
         log.error(f"health: model not available: {e}")
         return jsonify({"status": "error", "error": str(e)}), 503
@@ -94,6 +108,8 @@ def embed():
         return jsonify({"error": "texts must be a non-empty list of strings"}), 400
     if len(texts) > MAX_TEXTS:
         return jsonify({"error": f"at most {MAX_TEXTS} texts per request"}), 400
+    if data.get("kind") == "query" and QUERY_PREFIX:
+        texts = [QUERY_PREFIX + t for t in texts]
     try:
         vecs = _embed(texts)
     except Exception as e:
@@ -111,4 +127,4 @@ if os.getenv("EMBED_PRELOAD", "true").lower() == "true":
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=int(os.getenv("EMBED_PORT", "5022")))
+    app.run(host="127.0.0.1", port=int(os.getenv("EMBED_PORT", "5019")))
