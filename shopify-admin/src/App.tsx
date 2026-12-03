@@ -62,7 +62,9 @@ export default function App() {
         const message =
           err instanceof ApiError ? err.message : "Could not reach MiraQ.";
         // Once the page has loaded, a failed refresh keeps what's shown.
-        setState((prev) => (prev.kind === "ok" ? prev : { kind: "error", message }));
+        setState((prev) =>
+          prev.kind === "ok" ? prev : { kind: "error", message },
+        );
       }
     } finally {
       inFlight.current = false;
@@ -110,7 +112,8 @@ export default function App() {
       <s-page heading={HEADING}>
         <s-banner tone="warning" heading="Open MiraQ from your Shopify admin">
           <s-paragraph>
-            This page only works inside Shopify admin → Apps → MiraQ Shopper Agent.
+            This page only works inside Shopify admin → Apps → MiraQ Shopper
+            Agent.
           </s-paragraph>
         </s-banner>
       </s-page>
@@ -160,8 +163,11 @@ export default function App() {
           void act(retrySetup, "Setup restarted");
         }}
       />
-      <WidgetSection embedUrl={status.embed_url} state={status.widget} shop={status.shop} />
-      <ConversationsSection />
+      <WidgetSection
+        embedUrl={status.embed_url}
+        state={status.widget}
+        shop={status.shop}
+      />
       {status.instagram.available && (
         <InstagramSection
           instagram={status.instagram}
@@ -170,12 +176,16 @@ export default function App() {
             void act(disconnectInstagram, "Instagram disconnected");
           }}
           onSaveSettings={(changes) => {
-            void act(() => saveInstagramSettings(changes), "Instagram settings saved");
+            void act(
+              () => saveInstagramSettings(changes),
+              "Instagram settings saved",
+            );
           }}
           onStatus={showStatus}
           onRefresh={refresh}
         />
       )}
+      <ConversationsSection />
       <HelpSection support={status.support} />
     </s-page>
   );
