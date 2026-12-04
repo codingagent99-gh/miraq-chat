@@ -27,7 +27,6 @@ def _vec(seed, dim=4):
 def cache(monkeypatch):
     engine = create_engine("sqlite://")
     embed_cache.reset_for_tests(engine)
-    monkeypatch.setattr(embed_cache, "ENABLED", True)
     yield embed_cache
     embed_cache.reset_for_tests(None)
 
@@ -53,13 +52,6 @@ def test_existing_rows_are_left_alone(cache):
     assert np.allclose(cache.get_many("m1", "passage", ["Stains"])[0], _vec(1))
 
 
-def test_off_means_no_reads_or_writes(cache, monkeypatch):
-    monkeypatch.setattr(embed_cache, "ENABLED", False)
-    cache.put_many("m1", "passage", ["Stains"], [_vec(1)])
-    monkeypatch.setattr(embed_cache, "ENABLED", True)
-    assert cache.get_many("m1", "passage", ["Stains"]) == {}
-
-
 def test_database_trouble_is_just_a_miss(monkeypatch):
     class Broken:
         dialect = type("D", (), {"name": "postgresql"})()
@@ -70,7 +62,6 @@ def test_database_trouble_is_just_a_miss(monkeypatch):
         begin = connect
     embed_cache.reset_for_tests(Broken())
     monkeypatch.setattr(embed_cache, "_ensure", lambda: True)
-    monkeypatch.setattr(embed_cache, "ENABLED", True)
     assert embed_cache.get_many("m1", "passage", ["Stains"]) == {}
     embed_cache.put_many("m1", "passage", ["Stains"], [_vec(1)])          # no exception
     embed_cache.reset_for_tests(None)

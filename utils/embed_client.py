@@ -102,7 +102,7 @@ def _embed_bulk(texts: List[str], query: bool):
     """Cached vectors for text seen before with this model; the service for the rest."""
     from utils import embed_cache
     kind = "query" if query else "passage"
-    model = _current_model() if embed_cache.ENABLED else None
+    model = _current_model()
     hits = embed_cache.get_many(model, kind, texts) if model else {}
     if len(hits) == len(texts):
         import numpy as np

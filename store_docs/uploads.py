@@ -11,9 +11,7 @@ database (models/store_upload.py). The chat searches it with the Store Info
 pages (doc_routing/context.py) and answers by quoting; there is no web page,
 so answers have no "read more" link.
 
-Limits (from .env, all plans):
-    STORE_DOCS_MAX_FILES      documents per store            (default 10)
-    STORE_DOCS_MAX_TOTAL_MB   uploaded file sizes, together  (default 5)
+Limits, all plans: 10 documents per store, 5 MB of uploaded files in total.
 Uploading a file with the same name as one already there replaces it.
 
 Every function goes through the store's own engine, never db.session (same as
@@ -40,8 +38,8 @@ from chat_logger import get_logger
 
 logger = get_logger("miraq_chat")
 
-MAX_FILES = int(os.getenv("STORE_DOCS_MAX_FILES", "10"))
-MAX_TOTAL_BYTES = int(float(os.getenv("STORE_DOCS_MAX_TOTAL_MB", "5")) * 1024 * 1024)
+MAX_FILES = 10
+MAX_TOTAL_BYTES = 5 * 1024 * 1024
 
 # Guards on what a .docx may unpack to (a small zip can expand enormously).
 _MAX_ZIP_ENTRIES = 2000

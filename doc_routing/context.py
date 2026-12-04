@@ -65,6 +65,7 @@ _lock = threading.Lock()
 
 
 _RETRY_AFTER_FAILED_BUILD_S = 120.0
+_WARM_MAX = 5                   # stores built after start-up; the rest build on their first message
 
 
 def _kinds_in(sig) -> FrozenSet[str]:
@@ -137,12 +138,8 @@ def refresh(tenant, store_loader) -> None:
 def warm_up(app, registry, delay_s: float = 20.0) -> None:
     """After start-up, build the index of each store with routing on, one at a
     time, so the first shopper after a deploy also gets document answers.
-    Off with DOC_ROUTING_WARM_ON_START=off; at most DOC_ROUTING_WARM_MAX stores
-    (default 5, most recently created first)."""
-    import os
-    if os.getenv("DOC_ROUTING_WARM_ON_START", "on").strip().lower() in ("off", "0", "false", "no"):
-        return
-    limit = int(os.getenv("DOC_ROUTING_WARM_MAX", "5"))
+    At most _WARM_MAX stores, most recently created first."""
+    limit = _WARM_MAX
 
     def run():
         time.sleep(delay_s)

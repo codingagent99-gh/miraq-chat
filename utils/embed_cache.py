@@ -12,11 +12,7 @@ on every rebuild (doc_routing/context.py); this only skips repeat work.
 
 One table, embedding_cache, in the control database (shared by every worker
 and kept across restarts), created on first use. About 1.5 KB a row with the
-384-dimension model. Rows unused for EMBED_CACHE_TTL_DAYS are removed.
-
-Env:
-    EMBED_CACHE            on (default) | off — off = embed everything every time
-    EMBED_CACHE_TTL_DAYS   default 30
+384-dimension model. Rows unused for 30 days are removed.
 
 Any database problem is logged and treated as a miss: the cache can make
 indexing faster, never break it.
@@ -41,8 +37,7 @@ from chat_logger import get_logger
 
 logger = get_logger("miraq_chat")
 
-ENABLED = os.getenv("EMBED_CACHE", "on").strip().lower() not in ("off", "0", "false", "no")
-TTL_DAYS = int(os.getenv("EMBED_CACHE_TTL_DAYS", "30"))
+TTL_DAYS = 30
 
 _CHUNK = 500                       # hashes per SELECT ... IN (...)
 _TOUCH_AFTER = timedelta(days=1)   # refresh last_used_at at most daily per row
@@ -104,7 +99,7 @@ def text_hash(text: str) -> str:
 
 def get_many(model: str, kind: str, texts: List[str]) -> Dict[int, object]:
     """{index in texts: vector} for the texts already cached. {} on any problem."""
-    if not ENABLED or not model or not texts:
+    if not model or not texts:
         return {}
     try:
         import numpy as np
@@ -141,7 +136,7 @@ def get_many(model: str, kind: str, texts: List[str]) -> Dict[int, object]:
 
 def put_many(model: str, kind: str, texts: List[str], vectors) -> None:
     """Remember vectors for texts (already-cached ones are left as they are)."""
-    if not ENABLED or not model or not texts:
+    if not model or not texts:
         return
     try:
         import numpy as np
