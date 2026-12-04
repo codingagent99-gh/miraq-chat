@@ -16,7 +16,7 @@ X-Frame-Options: DENY and no-store caching.
 """
 
 import html
-import json
+import os
 import re
 
 from flask import Blueprint, request
@@ -109,37 +109,55 @@ def _start_page_store_name(tenant, channel: str) -> str:
     return _store_label(tenant)
 
 
+# Next steps offered with the signed-in message; the webhook service numbers them.
+SIGNED_IN_OPTIONS = ("Show me my recent orders", "Reorder my last order", "Track my order")
+
+
 def _send_signed_in_message(connection, link, channel_user_id: str) -> bool:
     """
-    Tell the shopper in the Instagram chat that they're signed in. True if Meta
-    accepted it; then the one-time "Signed in as" notice is marked as shown.
-    Any failure is logged and returns False — the sign-in itself still stands,
-    and the notice goes out on their next message as before.
+    Tell the shopper in the Instagram chat that they're signed in, with the
+    numbered next-step options. Sent through the Instagram webhook service
+    (POST <INSTAGRAM_WEBHOOK_URL>/internal/send-message), so the options are
+    numbered and remembered there like every other reply (replying "2" works)
+    and the message shows in its /admin log. True if it was sent; then the
+    one-time "Signed in as" notice is marked as shown. Any failure is logged and
+    returns False — the sign-in itself still stands, and the notice goes out on
+    their next message as before.
     """
     if connection is None or connection.token_status == "invalid":
         logger.info("channel_link: signed-in message not sent | no usable Instagram connection")
         return False
-    token = connection.access_token
-    if not token or not connection.page_id:
-        logger.info("channel_link: signed-in message not sent | no Page token saved")
+    if not connection.external_account_id:
+        logger.info("channel_link: signed-in message not sent | no Instagram account ID saved")
+        return False
+    webhook_url = os.getenv("INSTAGRAM_WEBHOOK_URL", "").strip().rstrip("/")
+    if not webhook_url:
+        logger.info("channel_link: signed-in message not sent | INSTAGRAM_WEBHOOK_URL not set")
         return False
 
+    import requests
+    from app_config import CHANNEL_API_KEY
     from models import db
-    from routes.instagram_connect import _graph
 
     text = (f"✅ You're signed in as {link.email_display or 'your account'}. "
-            "Not you? Reply Sign out.\n\nWhat would you like to see?")
+            "Not you? Reply Sign out.")
     try:
-        ok, _data = _graph(
-            "POST", f"{connection.page_id}/messages",
-            access_token=token,
-            recipient=json.dumps({"id": channel_user_id}),
-            messaging_type="RESPONSE",
-            message=json.dumps({"text": text}),
+        resp = requests.post(
+            f"{webhook_url}/internal/send-message",
+            json={
+                "channel_account_id": str(connection.external_account_id),
+                "recipient_id": str(channel_user_id),
+                "message": {"text": text, "quick_replies": list(SIGNED_IN_OPTIONS)},
+            },
+            headers={"X-MiraQ-Channel-Key": CHANNEL_API_KEY},
+            # The webhook service looks up the Page token (up to ~15 s) before
+            # sending; a shorter wait could report a sent message as failed.
+            timeout=20,
         )
-        if not ok:
-            logger.warning(f"channel_link: signed-in message rejected by Meta | "
-                           f"tenant={connection.tenant_id}")
+        sent = resp.status_code == 200 and bool((resp.json() or {}).get("sent"))
+        if not sent:
+            logger.warning(f"channel_link: signed-in message not sent by webhook service | "
+                           f"tenant={connection.tenant_id} | status={resp.status_code}")
             return False
         link.notice_pending = False
         db.session.commit()
