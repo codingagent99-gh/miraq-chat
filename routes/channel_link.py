@@ -84,6 +84,30 @@ def _instagram_chat_url(connection) -> str:
     return _IG_INBOX_URL
 
 
+def _start_page_store_name(tenant, channel: str) -> str:
+    """
+    The store's name as a shopper knows it. Instagram: the Facebook Page name
+    saved at connect, else the @handle they're chatting with, else the
+    myshopify label. Other channels: the myshopify label, as before.
+    """
+    if channel == "instagram":
+        try:
+            connection = _instagram_connection(tenant)
+        except Exception as e:
+            logger.error(f"channel_link: store name lookup failed | tenant={tenant.tenant_id} | {e}")
+            connection = None
+        if connection is not None:
+            page_name = str(connection.page_name or "").strip()
+            if page_name:
+                return page_name
+            # display_name is "@username", or the bare numeric account id when
+            # Meta gave no username; only the handle means anything to a shopper.
+            handle = str(connection.display_name or "").strip()
+            if handle.startswith("@") and len(handle) > 1:
+                return handle
+    return _store_label(tenant)
+
+
 def _send_signed_in_message(connection, link, channel_user_id: str) -> bool:
     """
     Tell the shopper in the Instagram chat that they're signed in. True if Meta
@@ -168,7 +192,7 @@ def channel_link_start():
         return _error_page(e.user_message, 502)
 
     channel = html.escape(row.channel.capitalize())
-    store = html.escape(_store_label(tenant))
+    store = html.escape(_start_page_store_name(tenant, row.channel))
     return _page("Sign in", (
         f"<h1>Link your {channel} chat</h1>"
         f"<p>You're linking this {channel} chat to your account at <strong>{store}</strong>, "
