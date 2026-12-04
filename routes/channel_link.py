@@ -214,10 +214,9 @@ def channel_link_start():
     channel = html.escape(row.channel.capitalize())
     store = html.escape(_start_page_store_name(tenant, row.channel))
     return _page("Sign in", (
-        f"<h1>Link your {channel} chat</h1>"
-        f"<p>You're linking this {channel} chat to your account at <strong>{store}</strong>, "
-        "so the assistant can show your orders.</p>"
-        "<p>Next you'll sign in with the store's own login. We never see your password.</p>"
+        f"<h1>Link your {channel} chat to use MiraQ Shopper</h1>"
+        f"<p>You're linking this {channel} chat to MiraQ Shopper for <strong>{store}</strong>.</p>"
+        "<p>Next you'll sign in to this store.</p>"
         f"<p><a class='btn' href='{html.escape(url)}'>Continue to sign in</a></p>"
         "<p class='muted'>Didn't ask for this, or this isn't your chat? Just close this page.</p>"
     ))
