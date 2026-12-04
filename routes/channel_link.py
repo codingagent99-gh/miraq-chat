@@ -62,7 +62,8 @@ def _store_label(tenant) -> str:
 
 # ── Instagram: after a successful sign-in ────────────────────────────────────
 # The shopper gets a message in the Instagram chat straight away, and the
-# signed-in page closes itself (or hands back to the chat) so they can carry on.
+# signed-in page closes itself where the browser allows it (not in Instagram's
+# in-app browser, where the shopper closes it with the ✕).
 
 _IG_USERNAME_RE = re.compile(r"^[A-Za-z0-9._]{1,30}$")
 _IG_INBOX_URL = "https://www.instagram.com/direct/inbox/"
@@ -149,21 +150,13 @@ def _send_signed_in_message(connection, link, channel_user_id: str) -> bool:
     return True
 
 
-def _close_script(chat_url: str) -> str:
+def _close_script() -> str:
     """
-    Close the page where the browser allows it. If it's still open half a second
-    later inside Instagram's in-app browser (a phone), go to the chat instead; in
-    a desktop browser the page stays, with its Back to Instagram chat button.
+    Close the page where the browser allows it (a desktop browser tab can be).
+    Instagram's in-app browser ignores this, so there the page stays and the
+    shopper closes it with the browser's own ✕; nothing redirects anywhere.
     """
-    url_js = json.dumps(chat_url).replace("<", "\\u003c")
-    return (
-        "<script>(function(){"
-        "try{window.close();}catch(e){}"
-        "setTimeout(function(){"
-        f"if(/Instagram/i.test(navigator.userAgent||'')){{window.location.replace({url_js});}}"
-        "},500);"
-        "})();</script>"
-    )
+    return "<script>try{window.close();}catch(e){}</script>"
 
 
 def _load(state: str):
@@ -244,11 +237,12 @@ def channel_link_callback():
     connection = _instagram_connection(tenant)
     sent = _send_signed_in_message(connection, link, row.channel_user_id)
     chat_url = _instagram_chat_url(connection)
-    next_step = ("<p>We've sent you a message on Instagram, so you can carry on there.</p>"
+    next_step = ("<p>We've sent you a message on Instagram. You can close this page "
+                 "and carry on in the chat.</p>"
                  if sent else resend_hint)
     return _page("Signed in", (
         "<h1>You're signed in</h1>" + linked_to + next_step
         + f"<p><a class='btn' href='{html.escape(chat_url)}'>Back to Instagram chat</a></p>"
         + sign_out_hint
-        + _close_script(chat_url)
+        + _close_script()
     ))
