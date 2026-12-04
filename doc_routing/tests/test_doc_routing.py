@@ -14,6 +14,7 @@ The repo's conftest.py loads a live store for every test, so run with:
 """
 
 import json
+import logging
 import os
 import time
 import zipfile
@@ -304,8 +305,13 @@ def test_shopping_message_is_left_alone(app, tenant):
 def test_shadow_logs_but_never_answers(app, tenant, caplog):
     loader = FakeLoader()
     _ready(tenant, loader)
-    with caplog.at_level("INFO", logger="miraq_chat"):
-        assert _call(app, tenant, loader, "what is the warranty", mode="shadow") is None
+    chat_log = logging.getLogger("miraq_chat")
+    chat_log.addHandler(caplog.handler)
+    try:
+        with caplog.at_level("INFO", logger="miraq_chat"):
+            assert _call(app, tenant, loader, "what is the warranty", mode="shadow") is None
+    finally:
+        chat_log.removeHandler(caplog.handler)
     assert any("DocRoute[shadow]: document" in r.getMessage() for r in caplog.records)
 
 

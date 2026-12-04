@@ -20,6 +20,16 @@ POST /webhooks/woocommerce/<license_id>/docs-push
     route itself (store_docs/fetch.py). Same daily-sweep fallback.
     Signed with purpose "docs-push".
 
+GET  /webhooks/woocommerce/<license_id>/docs
+POST /webhooks/woocommerce/<license_id>/docs-upload
+POST /webhooks/woocommerce/<license_id>/docs-delete
+    The Store Info tab's uploaded Word documents (store_docs/uploads.py): list
+    them (with the store's usage and limits), add one — body {"filename",
+    "title" (optional), "content_b64"}, the whole file in the signed body so
+    nothing about it can be swapped — or delete one, body {"id"}. The plugin
+    keeps no copy; the parsed text lives in the store's own database.
+    Signed with purposes "docs-list", "docs-upload" and "docs-delete".
+
 Catalog push (the reference's /catalog-push) is deliberately NOT here — per
 the conversion plan's D2 it is adopted only if a tenant's host WAFs
 backend-initiated WooCommerce calls; the catalog-version probe covers
@@ -150,3 +160,88 @@ def woocommerce_docs_push(license_id):
     if fetch_and_store_store_docs(tenant_row, reason="push"):
         return jsonify({"status": "ok"}), 200
     return jsonify({"status": "not updated"}), 502
+
+
+# ── uploaded documents (Store Info tab) ──────────────────────────────────────
+
+def _store_call(license_id: str, purpose: str, label: str):
+    """(tenant_row, None) for a signed call from this store's plugin, or
+    (None, error response)."""
+    tenant_row = g.__dict__.get("tenant")
+    if tenant_row is None:
+        return None, (jsonify({"error": "unknown tenant"}), 404)
+    if license_id != tenant_row.license_id:
+        logger.warning(f"{label}: path/header tenant mismatch | path={license_id!r} "
+                       f"header={tenant_row.license_id!r}")
+        return None, (jsonify({"error": "tenant mismatch"}), 400)
+    if not _verify_store(tenant_row, purpose):
+        logger.warning(f"{label}: invalid credentials | tenant={license_id}")
+        return None, (jsonify({"error": "unauthorized"}), 401)
+    return tenant_row, None
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/docs", methods=["GET"])
+def woocommerce_docs_list(license_id):
+    tenant_row, err = _store_call(license_id, "docs-list", "DocsList")
+    if err:
+        return err
+    from store_docs import uploads
+    try:
+        return jsonify({"documents": uploads.list_uploads(tenant_row),
+                        "usage": uploads.usage(tenant_row)}), 200
+    except Exception as e:
+        logger.error(f"DocsList: failed | tenant={license_id} | {type(e).__name__}: {e}")
+        return jsonify({"error": "MiraQ couldn't load your documents right now. Try again in a minute."}), 503
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/docs-upload", methods=["POST"])
+def woocommerce_docs_upload(license_id):
+    from store_docs import uploads
+    # base64 adds a third; anything much bigger than the limit is refused unread.
+    if (request.content_length or 0) > uploads.MAX_TOTAL_BYTES * 4 // 3 + 64 * 1024:
+        return jsonify({"error": f"Documents can be up to {uploads._mb(uploads.MAX_TOTAL_BYTES)} in total."}), 413
+
+    tenant_row, err = _store_call(license_id, "docs-upload", "DocsUpload")
+    if err:
+        return err
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("content_b64"), str):
+        return jsonify({"error": "malformed payload"}), 400
+
+    import base64
+    import binascii
+    try:
+        data = base64.b64decode(payload["content_b64"], validate=True)
+    except (binascii.Error, ValueError):
+        return jsonify({"error": "malformed payload"}), 400
+
+    try:
+        saved = uploads.add_upload(tenant_row, str(payload.get("filename") or ""), data,
+                                   title=str(payload.get("title") or ""))
+    except uploads.UploadError as e:
+        logger.info(f"DocsUpload: refused | tenant={license_id} | {e}")
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        logger.error(f"DocsUpload: failed | tenant={license_id} | {type(e).__name__}: {e}", exc_info=True)
+        return jsonify({"error": "MiraQ couldn't save the document right now. Try again in a minute."}), 503
+    return jsonify({"status": "ok", "document": saved, "usage": uploads.usage(tenant_row)}), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/docs-delete", methods=["POST"])
+def woocommerce_docs_delete(license_id):
+    tenant_row, err = _store_call(license_id, "docs-delete", "DocsDelete")
+    if err:
+        return err
+    payload = request.get_json(silent=True)
+    upload_id = payload.get("id") if isinstance(payload, dict) else None
+    if not isinstance(upload_id, str) or not upload_id:
+        return jsonify({"error": "malformed payload"}), 400
+    from store_docs import uploads
+    try:
+        found = uploads.delete_upload(tenant_row, upload_id)
+        usage = uploads.usage(tenant_row)
+    except Exception as e:
+        logger.error(f"DocsDelete: failed | tenant={license_id} | {type(e).__name__}: {e}")
+        return jsonify({"error": "MiraQ couldn't delete the document right now. Try again in a minute."}), 503
+    # Already gone counts as done: the plugin's list just refreshes.
+    return jsonify({"status": "ok" if found else "not found", "usage": usage}), 200

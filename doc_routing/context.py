@@ -53,10 +53,16 @@ _RETRY_AFTER_FAILED_BUILD_S = 120.0
 def get_context(tenant, store_loader) -> Optional[StoreContext]:
     """The store's context if ready, else None (and a build is started if needed)."""
     from store_docs.storage import load_documents, signature
+    from store_docs.uploads import load_upload_documents, upload_signature
     key = getattr(tenant, "db_name", None) or getattr(tenant, "license_id", None)
     if not key or store_loader is None:
         return None
-    sig = signature(tenant) if getattr(tenant, "db_name", None) else ()
+    if getattr(tenant, "db_name", None):
+        # Store Info pages + uploaded Word documents: a change to either rebuilds.
+        page_sig, upload_sig = signature(tenant), upload_signature(tenant)
+        sig = None if page_sig is None and upload_sig is None else (page_sig or ()) + (upload_sig or ())
+    else:
+        sig = ()
     doc_key = (sig,)
     catalog_key = getattr(store_loader, "_last_loaded", None)
 
@@ -65,7 +71,7 @@ def get_context(tenant, store_loader) -> Optional[StoreContext]:
         stale = ctx.doc_key != doc_key or ctx.catalog_key != catalog_key
         if stale and not ctx.building and time.time() >= ctx.retry_at:
             ctx.building = True
-            rows = load_documents(tenant) if sig else []
+            rows = (load_documents(tenant) + load_upload_documents(tenant)) if sig else []
             threading.Thread(target=_build, args=(key, rows, doc_key, store_loader, catalog_key),
                              daemon=True, name=f"docroute-build-{key}").start()
         return ctx if (ctx.ready and not stale) else None
