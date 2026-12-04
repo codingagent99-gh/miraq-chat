@@ -16,7 +16,7 @@ Flow
      complete_sign_in(): token exchange (public client, no secret), then
      Customer Account API `customer { id emailAddress }`.
   4. save_link() stores the customer ID; the customer's next message starts
-     with "Signed in as r***@…. Not you? Reply unlink."
+     with "Signed in as r***@…. Not you? Reply Sign out."
 
 Shopify specifics (Customer Account API docs):
   - Endpoints are discovered from the storefront domain:

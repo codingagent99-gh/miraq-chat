@@ -16,6 +16,8 @@ X-Frame-Options: DENY and no-store caching.
 """
 
 import html
+import json
+import re
 
 from flask import Blueprint, request
 
@@ -56,6 +58,88 @@ def _error_page(message: str, status: int = 400):
 def _store_label(tenant) -> str:
     domain = (tenant.shopify_domain or "").strip()
     return domain[: -len(".myshopify.com")] if domain.endswith(".myshopify.com") else domain or "this store"
+
+
+# ── Instagram: after a successful sign-in ────────────────────────────────────
+# The shopper gets a message in the Instagram chat straight away, and the
+# signed-in page closes itself (or hands back to the chat) so they can carry on.
+
+_IG_USERNAME_RE = re.compile(r"^[A-Za-z0-9._]{1,30}$")
+_IG_INBOX_URL = "https://www.instagram.com/direct/inbox/"
+
+
+def _instagram_connection(tenant):
+    """This store's active Instagram connection, or None (one account per store)."""
+    from models.channel_connection import ChannelConnection
+    return (ChannelConnection.query
+            .filter_by(tenant_id=tenant.tenant_id, channel="instagram", status="active")
+            .first())
+
+
+def _instagram_chat_url(connection) -> str:
+    """ig.me link to the store's DM thread; the inbox when no @username is stored."""
+    name = str(getattr(connection, "display_name", "") or "").strip()
+    if name.startswith("@") and _IG_USERNAME_RE.match(name[1:]):
+        return f"https://ig.me/m/{name[1:]}"
+    return _IG_INBOX_URL
+
+
+def _send_signed_in_message(connection, link, channel_user_id: str) -> bool:
+    """
+    Tell the shopper in the Instagram chat that they're signed in. True if Meta
+    accepted it; then the one-time "Signed in as" notice is marked as shown.
+    Any failure is logged and returns False — the sign-in itself still stands,
+    and the notice goes out on their next message as before.
+    """
+    if connection is None or connection.token_status == "invalid":
+        logger.info("channel_link: signed-in message not sent | no usable Instagram connection")
+        return False
+    token = connection.access_token
+    if not token or not connection.page_id:
+        logger.info("channel_link: signed-in message not sent | no Page token saved")
+        return False
+
+    from models import db
+    from routes.instagram_connect import _graph
+
+    text = (f"✅ You're signed in as {link.email_display or 'your account'}. "
+            "Not you? Reply Sign out.\n\nWhat would you like to see?")
+    try:
+        ok, _data = _graph(
+            "POST", f"{connection.page_id}/messages",
+            access_token=token,
+            recipient=json.dumps({"id": channel_user_id}),
+            messaging_type="RESPONSE",
+            message=json.dumps({"text": text}),
+        )
+        if not ok:
+            logger.warning(f"channel_link: signed-in message rejected by Meta | "
+                           f"tenant={connection.tenant_id}")
+            return False
+        link.notice_pending = False
+        db.session.commit()
+    except Exception as e:
+        logger.error(f"channel_link: signed-in message failed | tenant={connection.tenant_id} | {e}")
+        return False
+    logger.info(f"channel_link: signed-in message sent | tenant={connection.tenant_id}")
+    return True
+
+
+def _close_script(chat_url: str) -> str:
+    """
+    Close the page where the browser allows it. If it's still open half a second
+    later inside Instagram's in-app browser (a phone), go to the chat instead; in
+    a desktop browser the page stays, with its Back to Instagram chat button.
+    """
+    url_js = json.dumps(chat_url).replace("<", "\\u003c")
+    return (
+        "<script>(function(){"
+        "try{window.close();}catch(e){}"
+        "setTimeout(function(){"
+        f"if(/Instagram/i.test(navigator.userAgent||'')){{window.location.replace({url_js});}}"
+        "},500);"
+        "})();</script>"
+    )
 
 
 def _load(state: str):
@@ -125,9 +209,22 @@ def channel_link_callback():
 
     link = cl.save_link(row.channel, row.channel_user_id, customer_id, email)
     channel = html.escape(row.channel.capitalize())
+    linked_to = (f"<p>Your {channel} chat is now linked to "
+                 f"<strong>{html.escape(link.email_display or 'your account')}</strong>.</p>")
+    sign_out_hint = "<p class='muted'>To sign out of the chat later, reply “Sign out”.</p>"
+    resend_hint = f"<p>Go back to {channel} and send your question again, for example “show my orders”.</p>"
+
+    if row.channel != "instagram":
+        return _page("Signed in", "<h1>You're signed in</h1>" + linked_to + resend_hint + sign_out_hint)
+
+    connection = _instagram_connection(tenant)
+    sent = _send_signed_in_message(connection, link, row.channel_user_id)
+    chat_url = _instagram_chat_url(connection)
+    next_step = ("<p>We've sent you a message on Instagram, so you can carry on there.</p>"
+                 if sent else resend_hint)
     return _page("Signed in", (
-        "<h1>You're signed in</h1>"
-        f"<p>Your {channel} chat is now linked to <strong>{html.escape(link.email_display or 'your account')}</strong>.</p>"
-        f"<p>Go back to {channel} and send your question again, for example “show my orders”.</p>"
-        "<p class='muted'>To sign out of the chat later, reply “unlink”.</p>"
+        "<h1>You're signed in</h1>" + linked_to + next_step
+        + f"<p><a class='btn' href='{html.escape(chat_url)}'>Back to Instagram chat</a></p>"
+        + sign_out_hint
+        + _close_script(chat_url)
     ))

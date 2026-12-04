@@ -445,7 +445,7 @@ def _channel_chat():
     # First message after signing in: confirm who they're signed in as, once.
     if link is not None and link.notice_pending and status < 400:
         notice = (f"✅ Signed in as {link.email_display or 'your account'}. "
-                  "Not you? Reply unlink.")
+                  "Not you? Reply Sign out.")
         data["bot_message"] = f"{notice}\n\n{data.get('bot_message') or ''}".strip()
         link.notice_pending = False
         db.session.commit()
