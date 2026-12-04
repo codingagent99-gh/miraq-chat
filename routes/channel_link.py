@@ -30,16 +30,87 @@ logger = get_logger("miraq_chat")
 channel_link_bp = Blueprint("channel_link", __name__)
 
 
-def _page(title: str, body_html: str, status: int = 200):
+# ── Page look ────────────────────────────────────────────────────────────────
+# One centred card on a light page, MiraQ blue for the brand line and button,
+# a dark version when the phone is in dark mode (Instagram's browser often is).
+# Everything is inline: no fonts, images or scripts are loaded from anywhere.
+
+_BRAND_BLUE = "#1565C0"
+
+_PAGE_CSS = (
+    ":root{--brand:#1565C0;--brand-hover:#0D47A1;--brand-text:#1565C0;--page:#f4f6fa;"
+    "--card:#ffffff;--line:#e3e7ef;--text:#1a1d24;--muted:#5d6475;"
+    "--i-link-bg:#e8f0fb;--i-link:#1565C0;--i-ok-bg:#e7f6ec;--i-ok:#1e7e34;"
+    "--i-neutral-bg:#eef0f4;--i-neutral:#5d6475;--i-error-bg:#fdecec;--i-error:#c62828;"
+    "--shadow:0 1px 2px rgba(16,24,40,.04),0 8px 24px rgba(16,24,40,.06)}"
+    "@media (prefers-color-scheme:dark){:root{--brand:#1976D2;--brand-hover:#1E88E5;"
+    "--brand-text:#7ab4f5;--page:#0f1115;--card:#181b22;--line:#2a2f3a;--text:#eceef3;"
+    "--muted:#a0a7b7;--i-link-bg:rgba(122,180,245,.14);--i-link:#7ab4f5;"
+    "--i-ok-bg:rgba(102,187,106,.16);--i-ok:#81c784;--i-neutral-bg:rgba(160,167,183,.14);"
+    "--i-neutral:#a0a7b7;--i-error-bg:rgba(239,83,80,.16);--i-error:#ef9a9a;--shadow:none}}"
+    "*{box-sizing:border-box}"
+    "body{margin:0;background:var(--page);color:var(--muted);line-height:1.6;"
+    "font-family:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;"
+    "-webkit-text-size-adjust:100%}"
+    ".wrap{min-height:100vh;display:flex;justify-content:center;align-items:flex-start;"
+    "padding:56px 16px}"
+    ".card{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);"
+    "border-radius:16px;padding:28px 26px;box-shadow:var(--shadow)}"
+    ".brand{display:flex;align-items:center;gap:8px;margin:0 0 22px;font-size:.85rem;"
+    "font-weight:600;color:var(--brand-text);letter-spacing:.01em}"
+    ".brand svg{width:18px;height:18px}"
+    ".icon{width:48px;height:48px;border-radius:50%;display:flex;align-items:center;"
+    "justify-content:center;margin:0 0 16px}"
+    ".icon svg{width:24px;height:24px}"
+    ".icon-link{background:var(--i-link-bg);color:var(--i-link)}"
+    ".icon-success{background:var(--i-ok-bg);color:var(--i-ok)}"
+    ".icon-neutral{background:var(--i-neutral-bg);color:var(--i-neutral)}"
+    ".icon-error{background:var(--i-error-bg);color:var(--i-error)}"
+    "h1{margin:0 0 12px;font-size:1.35rem;line-height:1.3;font-weight:700;color:var(--text)}"
+    "p{margin:0 0 12px;font-size:.97rem}"
+    "strong{color:var(--text);font-weight:600;overflow-wrap:anywhere}"
+    ".btn{display:block;margin-top:20px;padding:14px 18px;border-radius:12px;"
+    "background:var(--brand);color:#fff;text-align:center;text-decoration:none;"
+    "font-weight:600;font-size:1rem;line-height:1.3}"
+    ".btn:hover{background:var(--brand-hover)}"
+    ".btn:focus-visible{outline:3px solid var(--brand-text);outline-offset:3px}"
+    ".muted{margin:22px 0 0;padding-top:16px;border-top:1px solid var(--line);"
+    "font-size:.85rem;color:var(--muted)}"
+    "@media (max-width:480px){.wrap{padding:20px 12px}.card{padding:24px 20px}}"
+)
+
+_SVG_OPEN = ("<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' "
+             "stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'>")
+
+# Simple line icons, drawn here; keyed by the icon= argument of _page().
+_ICONS = {
+    "link": ("<path d='M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1'/>"
+             "<path d='M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1'/>"),
+    "success": "<path d='M5 12.5l4.5 4.5L19 7.5'/>",
+    "neutral": "<path d='M7 12h10'/>",
+    "error": "<path d='M12 7v6'/><path d='M12 17h.01'/>",
+}
+
+_BRAND_MARK = "<path d='M4 5h16v11H9l-5 4z'/><path d='M8 10h8'/>"
+
+
+def _page(title: str, body_html: str, status: int = 200, icon: str = ""):
+    """
+    A sign-in page: the MiraQ Shopper line, an optional status icon ("link",
+    "success", "neutral", "error") and body_html, in one centred card.
+    """
+    icon_html = (f"<div class='icon icon-{icon}'>{_SVG_OPEN}{_ICONS[icon]}</svg></div>"
+                 if icon in _ICONS else "")
     doc = (
-        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        f"<meta name='theme-color' content='{_BRAND_BLUE}'>"
         f"<title>{html.escape(title)}</title>"
-        "<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:28rem;margin:3rem auto;"
-        "padding:0 1.25rem;line-height:1.55;color:#1a1a1a}h1{font-size:1.4rem}"
-        ".btn{display:inline-block;background:#1a1a1a;color:#fff;padding:.75rem 1.25rem;border-radius:10px;"
-        "text-decoration:none;font-weight:600}.muted{color:#5d6273;font-size:.9rem}</style>"
-        f"</head><body>{body_html}</body></html>"
+        f"<style>{_PAGE_CSS}</style>"
+        "</head><body><div class='wrap'><main class='card'>"
+        f"<div class='brand'>{_SVG_OPEN}{_BRAND_MARK}</svg>MiraQ Shopper</div>"
+        f"{icon_html}{body_html}"
+        "</main></div></body></html>"
     )
     return doc, status, {
         "Content-Type": "text/html; charset=utf-8",
@@ -52,7 +123,7 @@ def _page(title: str, body_html: str, status: int = 200):
 def _error_page(message: str, status: int = 400):
     return _page("Sign-in", f"<h1>Sign-in didn't work</h1><p>{html.escape(message)}</p>"
                             "<p class='muted'>Go back to the chat and ask again to get a new link.</p>",
-                 status)
+                 status, icon="error")
 
 
 def _store_label(tenant) -> str:
@@ -219,7 +290,7 @@ def channel_link_start():
         "<p>Next you'll sign in to this store.</p>"
         f"<p><a class='btn' href='{html.escape(url)}'>Continue to sign in</a></p>"
         "<p class='muted'>Didn't ask for this, or this isn't your chat? Just close this page.</p>"
-    ))
+    ), icon="link")
 
 
 @channel_link_bp.route(cl.CALLBACK_PATH, methods=["GET"])
@@ -238,7 +309,8 @@ def channel_link_callback():
         logger.info(f"channel_link: sign-in cancelled | tenant={tenant.tenant_id} | "
                     f"error={request.args.get('error')!r}")
         return _page("Sign-in cancelled", "<h1>Sign-in cancelled</h1>"
-                     "<p>No problem. You can go back to the chat and ask again any time.</p>")
+                     "<p>No problem. You can go back to the chat and ask again any time.</p>",
+                     icon="neutral")
 
     code = (request.args.get("code") or "").strip()
     if not code:
@@ -258,7 +330,8 @@ def channel_link_callback():
     resend_hint = f"<p>Go back to {channel} and send your question again, for example “show my orders”.</p>"
 
     if row.channel != "instagram":
-        return _page("Signed in", "<h1>You're signed in</h1>" + linked_to + resend_hint + sign_out_hint)
+        return _page("Signed in", "<h1>You're signed in</h1>" + linked_to + resend_hint + sign_out_hint,
+                     icon="success")
 
     connection = _instagram_connection(tenant)
     sent = _send_signed_in_message(connection, link, row.channel_user_id)
@@ -272,7 +345,8 @@ def channel_link_callback():
                      if sent else
                      "<p>Tap ✕ at the top to go back to Instagram, then send your question "
                      "again, for example “show my orders”.</p>")
-        return _page("Signed in", "<h1>You're signed in</h1>" + linked_to + next_step + sign_out_hint)
+        return _page("Signed in", "<h1>You're signed in</h1>" + linked_to + next_step + sign_out_hint,
+                     icon="success")
 
     chat_url = _instagram_chat_url(connection)
     next_step = ("<p>We've sent you a message on Instagram. You can close this page "
@@ -283,4 +357,4 @@ def channel_link_callback():
         + f"<p><a class='btn' href='{html.escape(chat_url)}'>Back to Instagram chat</a></p>"
         + sign_out_hint
         + _close_script()
-    ))
+    ), icon="success")
