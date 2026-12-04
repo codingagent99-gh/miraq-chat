@@ -82,12 +82,21 @@ class ProductCard:
 
 
 @dataclass
+class OrderCard:
+    """A listed order as a tappable card that opens it in the customer's account."""
+    title: str
+    subtitle: str
+    url: str
+
+
+@dataclass
 class ChannelTurn:
     text: str                                   # markdown, as the widget gets it
     products: List[ProductCard] = field(default_factory=list)
     suggestions: List[ReplyOption] = field(default_factory=list)
     categories: List[ReplyOption] = field(default_factory=list)
     links: List[LinkButton] = field(default_factory=list)
+    order_cards: List[OrderCard] = field(default_factory=list)
 
     @property
     def options(self) -> List[ReplyOption]:
@@ -325,6 +334,29 @@ def _order_number(o: dict) -> str:
     return str(o.get("order_number") or o.get("id") or "")
 
 
+def _order_card(o: dict, order_url_base: str, symbol: str) -> Optional[OrderCard]:
+    """
+    The order's card: "Order 1352" / "Pending – ₹417.20", opening
+    order_url_base + the order's numeric ID. None when the ID isn't a Shopify
+    order ID. The subtitle uses "–", not "·": the webhook service reads the text
+    before a "·" in a card's subtitle as a product price and drops the rest.
+    """
+    order_id = str(o.get("id") or "").rsplit("/", 1)[-1]
+    if not order_id.isdigit():
+        return None
+    number = str(o.get("order_number") or "").strip()
+    status = str(o.get("status") or "").replace("-", " ").title()
+    try:
+        total = _money(o.get("total"), o.get("currency") or symbol) if float(o.get("total") or 0) > 0 else ""
+    except (TypeError, ValueError):
+        total = ""
+    return OrderCard(
+        title=f"Order {number}" if number else "Your order",
+        subtitle=" – ".join(x for x in [status, total] if x),
+        url=order_url_base + order_id,
+    )
+
+
 def _order_date(value) -> str:
     raw = str(value or "")
     try:
@@ -403,11 +435,14 @@ def _short_channel_label(channel) -> str:
 
 def build_turn(data: dict, max_products: int, store_url: str = "",
                cart: Optional["cart_mod.ChannelCart"] = None,
-               session_id: str = "") -> ChannelTurn:
+               session_id: str = "", order_url_base: str = "") -> ChannelTurn:
     """
     store_url + cart switch on the Shopify cart buttons (channels/cart.py).
     Either missing (WooCommerce store, cart state unavailable) leaves cart
     actions ignored, exactly as before.
+
+    order_url_base ("https://shopify.com/<shop id>/account/orders/") adds a
+    View order card per listed order; empty leaves orders as text only.
     """
     symbol = get_currency_symbol()
     extra_text: List[str] = []
@@ -490,6 +525,11 @@ def build_turn(data: dict, max_products: int, store_url: str = "",
 
     products = [c for c in (_product_card(p, symbol) for p in data.get("products") or []) if c]
 
+    order_cards = []
+    if order_url_base:
+        order_cards = [c for c in (_order_card(o, order_url_base, symbol)
+                                   for o in (data.get("orders") or [])[:MAX_ORDER_LINES]) if c]
+
     seen = set()
     suggestions = []
     for s in suggestion_texts:
@@ -527,4 +567,5 @@ def build_turn(data: dict, max_products: int, store_url: str = "",
         suggestions=suggestions,
         categories=categories,
         links=links,
-    )
+        order_cards=order_cards,
+    )

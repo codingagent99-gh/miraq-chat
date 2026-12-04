@@ -459,8 +459,15 @@ def _channel_chat():
     _bind_resident_loader(tenant)
     store_url = _store_url(tenant)
     cart = _sync_cart(session_id, data.get("actions")) if store_url and status < 400 else None
+    # Instagram, Shopify: each listed order also gets a View order card that
+    # opens it in the customer's Shopify account.
+    order_url_base = ""
+    if (channel == "instagram" and data.get("orders")
+            and (tenant.ecommerce_backend or "") == "shopify"):
+        order_url_base = channel_link.account_orders_base(tenant.shopify_domain)
     turn = build_turn(data, max_products=CHANNEL_MAX_PRODUCT_CARDS,
-                      store_url=store_url, cart=cart, session_id=str(session_id))
+                      store_url=store_url, cart=cart, session_id=str(session_id),
+                      order_url_base=order_url_base)
     messages = RENDERERS[channel](turn, user_id)
 
     elapsed = round((time.time() - start_time) * 1000)

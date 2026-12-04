@@ -7,7 +7,8 @@ in send order:
 
     1. text chunks          (plain text — Instagram renders no markdown)
     2. product carousel     (generic template, up to 10 elements)
-    3. link cards           (generic template with a web_url button)
+    3. order cards          (generic template, a View order web_url button each)
+    4. link cards           (generic template with a web_url button)
 
 Reply options go out as quick_replies on the LAST message, since Instagram
 only shows the quick replies of the most recent message.
@@ -73,6 +74,19 @@ def _product_element(card) -> dict:
     return el
 
 
+ORDER_BUTTON = "View order"
+
+
+def _order_element(card) -> dict:
+    el = {
+        "title": truncate(card.title, ELEMENT_TITLE),
+        "buttons": [{"type": "web_url", "url": card.url, "title": ORDER_BUTTON}],
+    }
+    if card.subtitle:
+        el["subtitle"] = truncate(card.subtitle, ELEMENT_SUBTITLE)
+    return el
+
+
 def _link_element(link) -> dict:
     return {
         "title": truncate(link.label, ELEMENT_TITLE),
@@ -88,6 +102,9 @@ def render_instagram(turn: ChannelTurn, recipient: str) -> List[dict]:
 
     if turn.products:
         messages.append(_template([_product_element(p) for p in turn.products[:MAX_ELEMENTS]]))
+
+    if turn.order_cards:
+        messages.append(_template([_order_element(c) for c in turn.order_cards[:MAX_ELEMENTS]]))
 
     if turn.links:
         messages.append(_template([_link_element(l) for l in turn.links[:MAX_ELEMENTS]]))

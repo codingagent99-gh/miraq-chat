@@ -37,6 +37,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import re
 import secrets
 import threading
 import time
@@ -266,6 +267,34 @@ def _discover(shop_domain: str, path: str) -> dict:
                                f"discovery {path} failed for {shop_domain}: {e}")
     _discovery_cache[key] = (time.monotonic() + _DISCOVERY_TTL_S, data)
     return data
+
+
+# The OpenID issuer of a Shopify store's customer login carries the store's
+# numeric ID ("https://shopify.com/authentication/<shop id>"), the same ID its
+# customer account pages live under (shopify.com/<shop id>/account/orders/...).
+_SHOPIFY_ISSUER_RE = re.compile(r"^https://shopify\.com/authentication/(\d+)/?$")
+
+
+def account_orders_base(shop_domain: str) -> str:
+    """
+    "https://shopify.com/<shop id>/account/orders/" for this store — append an
+    order's numeric ID to open it in the customer's account — or "" when it
+    can't be worked out. Uses the discovery document the sign-in already
+    fetches (cached for an hour), so no extra Shopify permission is needed.
+    """
+    if not shop_domain:
+        return ""
+    try:
+        config = _discover(shop_domain, "/.well-known/openid-configuration")
+        issuer = str((config or {}).get("issuer") or "").strip()
+    except Exception as e:
+        logger.warning(f"channel_link: account orders URL unavailable | {shop_domain} | {e}")
+        return ""
+    match = _SHOPIFY_ISSUER_RE.match(issuer)
+    if not match:
+        logger.warning(f"channel_link: unexpected OpenID issuer | {shop_domain} | {issuer!r}")
+        return ""
+    return f"https://shopify.com/{match.group(1)}/account/orders/"
 
 
 def _code_challenge(verifier: str) -> str:
