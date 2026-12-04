@@ -301,5 +301,7 @@ def usage(tenant) -> dict:
 
 
 def _mb(n: int) -> str:
+    if n <= 0:
+        return "0 KB"
     mb = n / (1024 * 1024)
     return f"{mb:.1f} MB" if mb >= 0.1 else f"{max(1, round(n / 1024))} KB"
