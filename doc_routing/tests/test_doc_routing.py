@@ -165,6 +165,18 @@ def _rebuilt(tenant, loader, timeout=10.0):
     raise AssertionError("context was never rebuilt")
 
 
+def _build_finished(timeout=10.0):
+    """The store's context once its background build has stopped (a slow
+    server can take well over a fixed sleep)."""
+    end = time.time() + timeout
+    while time.time() < end:
+        c = context._contexts.get("store_test")
+        if c is not None and not c.building:
+            return c
+        time.sleep(0.02)
+    raise AssertionError("build never finished")
+
+
 def _ready(tenant, loader, timeout=10.0):
     end = time.time() + timeout
     while time.time() < end:
@@ -433,9 +445,8 @@ def test_failed_rebuild_keeps_previous_index(app, tenant, monkeypatch):
     monkeypatch.setattr(embed_client, "embed", lambda texts, bulk=False, query=False: None)
     tenant._state["sig"] = _sig(tenant._state["rows"], "t2")
     context.get_context(tenant, loader)
-    time.sleep(0.3)
-    c = context._contexts["store_test"]
-    assert not c.building and c.retry_at > time.time()
+    c = _build_finished()
+    assert c.retry_at > time.time()
     assert context.get_context(tenant, loader) is not None     # still answering from the old one
 
 
@@ -485,9 +496,8 @@ def test_failed_first_build_backs_off(tenant, monkeypatch):
     monkeypatch.setattr(embed_client, "embed", lambda texts, bulk=False, query=False: None)
     loader = FakeLoader()
     assert context.get_context(tenant, loader) is None
-    time.sleep(0.3)
-    ctx = context._contexts["store_test"]
-    assert not ctx.building and ctx.retry_at > time.time()
+    ctx = _build_finished()
+    assert ctx.retry_at > time.time()
     assert context.get_context(tenant, loader) is None and not ctx.building   # no new build yet
 
 

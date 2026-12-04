@@ -150,6 +150,15 @@ def _send_signed_in_message(connection, link, channel_user_id: str) -> bool:
     return True
 
 
+_INSTAGRAM_APP_UA_RE = re.compile(r"\bInstagram\b")
+
+
+def _in_instagram_app() -> bool:
+    """True when the page is open in Instagram's in-app browser (iPhone or Android),
+    whose user agent carries an "Instagram <version>" token."""
+    return bool(_INSTAGRAM_APP_UA_RE.search(request.headers.get("User-Agent", "")))
+
+
 def _close_script() -> str:
     """
     Close the page where the browser allows it (a desktop browser tab can be).
@@ -236,6 +245,18 @@ def channel_link_callback():
 
     connection = _instagram_connection(tenant)
     sent = _send_signed_in_message(connection, link, row.channel_user_id)
+
+    # Inside the Instagram app the page can't close itself, and an ig.me link
+    # only loads Instagram's website in the same in-app browser — so there the
+    # shopper is told to tap ✕, and no Back button is shown.
+    if _in_instagram_app():
+        next_step = ("<p>We've sent you a message on Instagram. "
+                     "Tap ✕ at the top to go back to the chat.</p>"
+                     if sent else
+                     "<p>Tap ✕ at the top to go back to Instagram, then send your question "
+                     "again, for example “show my orders”.</p>")
+        return _page("Signed in", "<h1>You're signed in</h1>" + linked_to + next_step + sign_out_hint)
+
     chat_url = _instagram_chat_url(connection)
     next_step = ("<p>We've sent you a message on Instagram. You can close this page "
                  "and carry on in the chat.</p>"
