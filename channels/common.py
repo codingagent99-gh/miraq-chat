@@ -489,6 +489,17 @@ def build_turn(data: dict, max_products: int, store_url: str = "",
         bot_message = "\n".join(l for l in bot_message.split("\n") if doc_btn["url"] not in l)
         bot_message = re.sub(r"\n{3,}", "\n\n", bot_message).strip()
 
+    # Shopify reorder (handlers/order_handler.py): the checkout link becomes the
+    # same "Review and pay at checkout" button as a cart checkout, and its line
+    # becomes the cart's checkout sentence ("Tap below to review …") — removing
+    # only the link would leave "to review your order…" hanging.
+    reorder_url = str((data.get("metadata") or {}).get("checkout_url") or "").strip()
+    if reorder_url:
+        links.append(LinkButton(label="Review and pay at checkout", url=reorder_url,
+                                short_label="Checkout"))
+        bot_message = "\n".join(cart_mod.CHECKOUT_TEXT if reorder_url in l else l
+                                for l in bot_message.split("\n"))
+
     if data.get("orders"):
         bot_message = _ORDER_TAP_RE.sub("Pick one below to see", bot_message)
     action_types = {(a or {}).get("type") for a in data.get("actions") or []}
