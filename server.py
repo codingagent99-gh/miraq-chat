@@ -573,6 +573,12 @@ def initialize_store():
     scheduler = RefreshScheduler(registry=tenant_registry, app=app)
     scheduler.start()
 
+    # Build the document index of stores with routing on, one at a time, so the
+    # first shopper after a deploy gets document answers too (mostly from the
+    # embedding cache, so it's quick).
+    from doc_routing.context import warm_up
+    warm_up(app, tenant_registry)
+
     logging.getLogger("miraq_chat").info(
         "initialize_store: registries ready — tenants served from DB, "
         "loaders built lazily per-request"

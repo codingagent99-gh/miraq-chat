@@ -139,13 +139,30 @@ class FakeLoader:
 @pytest.fixture()
 def tenant(monkeypatch, store_rows):
     import store_docs.storage as storage
-    state = {"rows": store_rows, "sig": ("v1",)}
+    state = {"rows": store_rows, "sig": _sig(store_rows, "t1")}
     monkeypatch.setattr(storage, "signature", lambda t: state["sig"])
     monkeypatch.setattr(storage, "load_documents", lambda t: state["rows"])
     monkeypatch.setattr(miraq_docs, "load_miraq_docs", lambda: [])
     t = SimpleNamespace(db_name="store_test", license_id="L1", features={"doc_routing": "on"})
     t._state = state
     return t
+
+
+def _sig(rows, stamp):
+    """What store_docs.storage.signature() returns: (kind, fetched_at) per page."""
+    return tuple((r["kind"], stamp) for r in rows)
+
+
+def _rebuilt(tenant, loader, timeout=10.0):
+    """The context once the rebuild for the store's current documents is done."""
+    end = time.time() + timeout
+    while time.time() < end:
+        ctx = context.get_context(tenant, loader)
+        c = context._contexts.get("store_test")
+        if ctx is not None and c is not None and not c.building and c.doc_key == (tenant._state["sig"],):
+            return ctx
+        time.sleep(0.02)
+    raise AssertionError("context was never rebuilt")
 
 
 def _ready(tenant, loader, timeout=10.0):
@@ -379,13 +396,92 @@ def test_rebuilds_when_store_documents_change(app, tenant):
     loader = FakeLoader()
     _ready(tenant, loader)
     tenant._state["rows"] = tenant._state["rows"][:1]           # only the returns page left
-    tenant._state["sig"] = ("v2",)
-    assert context.get_context(tenant, loader) is None         # stale: rebuilding
-    ctx = _ready(tenant, loader)
-    assert not any(u.key.startswith("store:faq") for u in ctx.docs.units)
+    tenant._state["sig"] = _sig(tenant._state["rows"], "t2")
+    ctx = context.get_context(tenant, loader)
+    assert ctx is not None                                      # the previous index keeps answering…
+    hidden = {ctx.docs.units[i].key.split(":")[1] for i in ctx.hidden_units}
+    assert hidden == {"shipping", "faq"}                        # …minus the removed pages, at once
+    ctx = _rebuilt(tenant, loader)
+    assert not ctx.hidden_units
+    assert not any(u.key.startswith(("store:faq", "store:shipping")) for u in ctx.docs.units)
 
 
-def test_failed_build_backs_off(tenant, monkeypatch):
+def test_edit_keeps_answering_from_previous_index(app, tenant):
+    loader = FakeLoader()
+    _ready(tenant, loader)
+    tenant._state["sig"] = _sig(tenant._state["rows"], "t2")    # same pages, newer versions
+    ctx = context.get_context(tenant, loader)
+    assert ctx is not None and not ctx.hidden_units             # no gap while it rebuilds
+    _rebuilt(tenant, loader)
+
+
+def test_deleted_document_is_never_quoted_while_rebuilding(app, tenant, monkeypatch):
+    loader = FakeLoader()
+    _ready(tenant, loader)
+    data = _call(app, tenant, loader, "what is the warranty")
+    assert data["metadata"]["document"]["passage"].startswith("store:faq")
+    monkeypatch.setattr(context, "_build", lambda *a, **k: None)   # the rebuild never finishes
+    tenant._state["rows"] = [r for r in tenant._state["rows"] if r["kind"] != "faq"]
+    tenant._state["sig"] = _sig(tenant._state["rows"], "t2")
+    data = _call(app, tenant, loader, "what is the warranty")
+    assert data is None or not data["metadata"]["document"]["passage"].startswith("store:faq")
+
+
+def test_failed_rebuild_keeps_previous_index(app, tenant, monkeypatch):
+    loader = FakeLoader()
+    _ready(tenant, loader)
+    monkeypatch.setattr(embed_client, "embed", lambda texts, bulk=False, query=False: None)
+    tenant._state["sig"] = _sig(tenant._state["rows"], "t2")
+    context.get_context(tenant, loader)
+    time.sleep(0.3)
+    c = context._contexts["store_test"]
+    assert not c.building and c.retry_at > time.time()
+    assert context.get_context(tenant, loader) is not None     # still answering from the old one
+
+
+def test_refresh_starts_a_build_now(tenant):
+    loader = FakeLoader()
+    context.refresh(tenant, loader)
+    assert _ready(tenant, loader) is not None
+
+
+def test_refresh_does_nothing_when_routing_is_off(tenant):
+    tenant.features = {"doc_routing": "off"}
+    context.refresh(tenant, FakeLoader())
+    assert "store_test" not in context._contexts
+
+
+def test_warm_up_builds_stores_with_routing_on(tenant, monkeypatch):
+    from types import SimpleNamespace as NS
+    from contextlib import nullcontext
+    import models
+
+    class _Q:
+        def filter_by(self, **kw):
+            return self
+
+        def order_by(self, *a):
+            return self
+
+        def all(self):
+            return [NS(**{**vars(tenant), "created_at": 1}),
+                    NS(db_name="other", license_id="L2", features={"doc_routing": "off"}, created_at=0)]
+
+    fake_tenant = NS(query=_Q(), created_at=NS(desc=lambda: None))
+    monkeypatch.setattr(models, "Tenant", fake_tenant, raising=False)
+    loaders = []
+    registry = NS(get_loader=lambda t: loaders.append(t.db_name) or FakeLoader())
+    app = NS(app_context=nullcontext)
+    context.warm_up(app, registry, delay_s=0)
+    end = time.time() + 10
+    while time.time() < end and not (context._contexts.get("store_test") and
+                                     context._contexts["store_test"].ready):
+        time.sleep(0.05)
+    assert loaders == ["store_test"]                            # the store with routing off is skipped
+    assert context._contexts["store_test"].ready
+
+
+def test_failed_first_build_backs_off(tenant, monkeypatch):
     monkeypatch.setattr(embed_client, "embed", lambda texts, bulk=False, query=False: None)
     loader = FakeLoader()
     assert context.get_context(tenant, loader) is None

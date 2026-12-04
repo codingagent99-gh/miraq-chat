@@ -71,9 +71,11 @@ class DocIndex:
         return self.rows[r][0]
 
     def best(self, question: str, q_vec, *, use_titles: bool = True,
-             bm25_weight: Optional[float] = None) -> Optional[DocMatch]:
+             bm25_weight: Optional[float] = None, hidden_units=frozenset()) -> Optional[DocMatch]:
         """use_titles / bm25_weight: only eval_routing.py changes these, to
-        compare scoring options; chat uses the defaults."""
+        compare scoring options; chat uses the defaults.
+        hidden_units: passages that must not be matched (a document deleted
+        since this index was built — doc_routing/context.py)."""
         import numpy as np
         bw = config.BM25_WEIGHT if bm25_weight is None else bm25_weight
         sims = self.vectors @ q_vec                                    # (R,)
@@ -86,6 +88,12 @@ class DocIndex:
             for r, (u, p) in enumerate(self.rows):
                 if p < 0 and unit_sim[u] < -0.5:
                     unit_sim[u] = sims[r]
+        visible = np.ones(n_units, dtype=bool)
+        for u in hidden_units:
+            if 0 <= u < n_units:
+                visible[u] = False
+        if not visible.any():
+            return None
 
         # exact words (BM25), scaled 0..1 within this question, as a small tie-breaking bonus
         bm = self._bm25.scores(question)
@@ -99,7 +107,8 @@ class DocIndex:
             unit_bonus[u] = max(unit_bonus[u], b)
 
         combined = unit_sim + bw * unit_bonus
-        order = list(np.argsort(-combined))
+        combined[~visible] = -np.inf
+        order = [u for u in np.argsort(-combined) if visible[u]]
         best_u = int(order[0])
         unit = self.units[best_u]
 
@@ -115,7 +124,7 @@ class DocIndex:
             t = self.units[int(u)]
             top_titles.append(f"{t.doc_title}: {t.title}")
         return DocMatch(unit=unit, d=float(unit_sim[best_u]), paragraphs=paragraphs, top_titles=top_titles,
-                        peak=float(unit_sim[best_u] - np.median(unit_sim)))
+                        peak=float(unit_sim[best_u] - np.median(unit_sim[visible])))
 
 
 def catalog_phrases(loader, limit: int = None) -> List[str]:

@@ -333,3 +333,17 @@ def test_route_refuses_oversized_body_unread(client, monkeypatch):
     body = _upload_body("warranty.docx", WARRANTY, title="x" * 70_000)   # > limit * 4/3 + 64 KB
     r = client("POST", "docs-upload", "docs-upload", body)
     assert r.status_code == 413
+
+
+def test_upload_and_delete_rebuild_the_index_at_once(client, monkeypatch):
+    import doc_routing.context as ctx_mod
+    calls = []
+    monkeypatch.setattr(ctx_mod, "refresh", lambda tenant, loader: calls.append(tenant.db_name))
+    r = client("POST", "docs-upload", "docs-upload", _upload_body("warranty.docx", WARRANTY))
+    doc_id = r.get_json()["document"]["id"]
+    assert calls == ["store_test"]
+    client("POST", "docs-upload", "docs-upload", _upload_body("notes.pdf", WARRANTY))   # refused
+    assert calls == ["store_test"]                                                     # no rebuild
+    client("POST", "docs-delete", "docs-delete", json.dumps({"id": doc_id}).encode())
+    client("POST", "docs-delete", "docs-delete", json.dumps({"id": doc_id}).encode())   # already gone
+    assert calls == ["store_test", "store_test"]

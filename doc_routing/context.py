@@ -2,13 +2,26 @@
 doc_routing/context.py — each store's ready-to-use indexes and calibration,
 built in the background and cached per worker.
 
-Embedding a store's documents and catalog takes a few seconds, so it never
-happens on a shopper's request: the first message after a change starts a
-background build and routing stands aside (returns None) until it's ready.
+Embedding never happens on a shopper's request. A build starts:
+  * straight after a change the backend handles itself — a document uploaded
+    or deleted, Store Info pages pushed (refresh(), called by those routes);
+  * on the next message after any other change (the daily page sweep, a
+    catalog reload, a change made through another worker);
+  * shortly after start-up, for stores with routing on (warm_up()).
+
+While a store is rebuilding, its previous index keeps answering, so a change
+never leaves a gap. The one exception is a deleted document: its passages are
+hidden from the old index at once, so it can't be quoted even for the seconds
+the rebuild takes. Only a store with no index at all yet (first build since
+start-up) stands aside until it's ready.
+
+With utils/embed_cache.py a rebuild only embeds text that is new or changed,
+so adding one document takes seconds, not a full re-embed.
 
 Rebuilt when:
-  documents   the store's store_documents rows change (storage.signature) or
-              our own documents are reloaded (restart)
+  documents   the store's Store Info pages or uploaded documents change
+              (storage.signature / uploads.upload_signature), or our own
+              documents are reloaded (restart)
   catalog     the StoreLoader reloads (its _last_loaded time changes)
 """
 
@@ -16,8 +29,8 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
-from typing import Dict, Optional
+from dataclasses import dataclass, field, replace
+from typing import Dict, FrozenSet, Optional
 
 from chat_logger import get_logger
 from doc_routing.calibrate import Calibration, calibrate
@@ -37,6 +50,10 @@ class StoreContext:
     catalog_key: Optional[float] = None
     building: bool = False
     retry_at: float = 0.0       # after a failed build, wait before trying again
+    store_kinds: FrozenSet[str] = frozenset()   # the store documents this index was built from
+    # Unit indices the router must skip: passages of documents deleted since
+    # this index was built. Only ever set on the copy handed to a caller.
+    hidden_units: FrozenSet[int] = field(default_factory=frozenset)
 
     @property
     def ready(self) -> bool:
@@ -50,8 +67,29 @@ _lock = threading.Lock()
 _RETRY_AFTER_FAILED_BUILD_S = 120.0
 
 
+def _kinds_in(sig) -> FrozenSet[str]:
+    """The store document kinds a signature describes: page kinds ("shipping"…)
+    and uploads ("upload-<id12>", as store_docs.uploads names them)."""
+    kinds = set()
+    for part in sig or ():
+        if part and part[0] == "upload" and len(part) >= 2:
+            kinds.add(f"upload-{str(part[1])[:12]}")
+        elif part:
+            kinds.add(str(part[0]))
+    return frozenset(kinds)
+
+
+def _hidden(ctx: StoreContext, removed: FrozenSet[str]) -> FrozenSet[int]:
+    if not removed or ctx.docs is None:
+        return frozenset()
+    return frozenset(i for i, u in enumerate(ctx.docs.units)
+                     if u.source == "store" and u.key.split(":")[1] in removed)
+
+
 def get_context(tenant, store_loader) -> Optional[StoreContext]:
-    """The store's context if ready, else None (and a build is started if needed)."""
+    """The store's context, or None if it has never been built yet. Starts a
+    background build when the documents or catalog changed; meanwhile the
+    previous index is returned (minus any deleted document)."""
     from store_docs.storage import load_documents, signature
     from store_docs.uploads import load_upload_documents, upload_signature
     key = getattr(tenant, "db_name", None) or getattr(tenant, "license_id", None)
@@ -74,7 +112,63 @@ def get_context(tenant, store_loader) -> Optional[StoreContext]:
             rows = (load_documents(tenant) + load_upload_documents(tenant)) if sig else []
             threading.Thread(target=_build, args=(key, rows, doc_key, store_loader, catalog_key),
                              daemon=True, name=f"docroute-build-{key}").start()
-        return ctx if (ctx.ready and not stale) else None
+        if not ctx.ready:
+            return None
+        if not stale or sig is None:
+            return ctx
+        removed = ctx.store_kinds - _kinds_in(sig)
+        return replace(ctx, hidden_units=_hidden(ctx, removed)) if removed else ctx
+
+
+def refresh(tenant, store_loader) -> None:
+    """Start rebuilding now (in the background) after a change this worker just
+    saved — an upload, a delete, a Store Info push — so the next question is
+    answered from the new content. No-op if routing is off for the store."""
+    try:
+        from doc_routing.config import mode_for
+        if mode_for(tenant) == "off" or store_loader is None:
+            return
+        get_context(tenant, store_loader)
+    except Exception as e:
+        logger.warning(f"DocRoute: refresh failed for {getattr(tenant, 'db_name', None)} | "
+                       f"{type(e).__name__}: {e}")
+
+
+def warm_up(app, registry, delay_s: float = 20.0) -> None:
+    """After start-up, build the index of each store with routing on, one at a
+    time, so the first shopper after a deploy also gets document answers.
+    Off with DOC_ROUTING_WARM_ON_START=off; at most DOC_ROUTING_WARM_MAX stores
+    (default 5, most recently created first)."""
+    import os
+    if os.getenv("DOC_ROUTING_WARM_ON_START", "on").strip().lower() in ("off", "0", "false", "no"):
+        return
+    limit = int(os.getenv("DOC_ROUTING_WARM_MAX", "5"))
+
+    def run():
+        time.sleep(delay_s)
+        try:
+            from doc_routing.config import mode_for
+            from models import Tenant
+            with app.app_context():
+                rows = [t for t in Tenant.query.filter_by(status="active")
+                        .order_by(Tenant.created_at.desc()).all()
+                        if mode_for(t) != "off"][:limit]
+                for t in rows:
+                    key = t.db_name or t.license_id
+                    loader = registry.get_loader(t)
+                    get_context(t, loader)
+                    # one store at a time: wait for this build before the next
+                    for _ in range(600):
+                        c = _contexts.get(key)
+                        if c is None or not c.building:
+                            break
+                        time.sleep(0.5)
+            if rows:
+                logger.info(f"DocRoute: warm-up done for {len(rows)} store(s)")
+        except Exception as e:
+            logger.warning(f"DocRoute: warm-up stopped | {type(e).__name__}: {e}")
+
+    threading.Thread(target=run, daemon=True, name="docroute-warmup").start()
 
 
 def _build(key, rows, doc_key, store_loader, catalog_key) -> None:
@@ -86,9 +180,10 @@ def _build(key, rows, doc_key, store_loader, catalog_key) -> None:
                    else CatalogIndex.build(store_loader))
         cal = calibrate(docs, catalog) if docs is not None and catalog is not None else None
         with _lock:
-            ctx.docs, ctx.catalog, ctx.calibration = docs, catalog, cal
-            if docs is not None and catalog is not None:
+            if docs is not None and catalog is not None and cal is not None:
+                ctx.docs, ctx.catalog, ctx.calibration = docs, catalog, cal
                 ctx.doc_key, ctx.catalog_key = doc_key, catalog_key
+                ctx.store_kinds = _kinds_in(doc_key[0]) if doc_key else frozenset()
             else:
                 ctx.retry_at = time.time() + _RETRY_AFTER_FAILED_BUILD_S
         if cal is None:

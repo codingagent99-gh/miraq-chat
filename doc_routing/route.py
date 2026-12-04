@@ -95,7 +95,7 @@ def route_documents(*, tenant, store_loader, conversation, message, intent, enti
         if q_vec is None:
             return None
 
-        match = ctx.docs.best(message, q_vec)
+        match = ctx.docs.best(message, q_vec, hidden_units=ctx.hidden_units)
         s, cat_top = ctx.catalog.best(q_vec)
         d = match.d if match else 0.0
         cal = ctx.calibration

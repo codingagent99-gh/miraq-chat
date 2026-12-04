@@ -10,6 +10,11 @@ embed(texts) returns an (n, dim) float32 array of L2-normalised vectors, or
 None on ANY problem (service down, slow, bad answer). Callers treat None as
 "routing unavailable" and carry on as if document routing were off.
 
+Bulk calls (indexing a store's documents and catalog) go through
+utils/embed_cache.py first, so a rebuild only sends the service the text it
+hasn't embedded before with the current model. A single shopper message is
+never looked up there (it has its own small in-memory cache below).
+
 Env:
     EMBED_SERVICE_URL       default http://127.0.0.1:5022
     EMBED_QUERY_TIMEOUT_S   default 1.0   (one shopper message, on the request path)
@@ -50,6 +55,21 @@ def model_name() -> Optional[str]:
     return _model_name
 
 
+def _current_model(timeout: float = 5.0) -> Optional[str]:
+    """The model the service runs. Known after any embed call; otherwise asks
+    /health once. None if the service can't say."""
+    global _model_name
+    if _model_name:
+        return _model_name
+    try:
+        resp = requests.get(f"{SERVICE_URL}/health", timeout=timeout)
+        resp.raise_for_status()
+        _model_name = resp.json().get("model") or None
+    except Exception:
+        return None
+    return _model_name
+
+
 def _post(texts: List[str], timeout: float, query: bool = False):
     global _down_until, _model_name
     import numpy as np
@@ -73,11 +93,53 @@ def embed(texts: List[str], bulk: bool = False, query: bool = False):
     global _down_until
     if not texts:
         return None
+    if bulk:
+        return _embed_bulk(texts, query)
+    return _embed_service(texts, QUERY_TIMEOUT, query)
+
+
+def _embed_bulk(texts: List[str], query: bool):
+    """Cached vectors for text seen before with this model; the service for the rest."""
+    from utils import embed_cache
+    kind = "query" if query else "passage"
+    model = _current_model() if embed_cache.ENABLED else None
+    hits = embed_cache.get_many(model, kind, texts) if model else {}
+    if len(hits) == len(texts):
+        import numpy as np
+        return np.vstack([hits[i] for i in range(len(texts))])
+
+    missing = [i for i in range(len(texts)) if i not in hits]
+    fresh = _embed_service([texts[i] for i in missing], BULK_TIMEOUT, query)
+    if fresh is None:
+        return None
+    if hits and _model_name != model:
+        # The service changed model since we looked: the cached vectors belong to
+        # the old one and can't be mixed with these. Embed everything now.
+        logger.info(f"embed_client: model changed ({model} -> {_model_name}); re-embedding all")
+        return _embed_bulk(texts, query) if _model_name else None
+    if _model_name:
+        embed_cache.put_many(_model_name, kind, [texts[i] for i in missing], fresh)
+    if hits:
+        logger.info(f"embed_client: {len(hits)}/{len(texts)} vectors from cache, embedded {len(missing)}")
+    if not hits:
+        return fresh
+    import numpy as np
+    out = np.empty((len(texts), fresh.shape[1]), dtype="float32")
+    for k, i in enumerate(missing):
+        out[i] = fresh[k]
+    for i, v in hits.items():
+        if v.shape[0] != fresh.shape[1]:
+            return _embed_service(texts, BULK_TIMEOUT, query)     # dimension changed: start clean
+        out[i] = v
+    return out
+
+
+def _embed_service(texts: List[str], timeout: float, query: bool):
+    global _down_until
     if time.time() < _down_until:
         return None
     try:
         import numpy as np
-        timeout = BULK_TIMEOUT if bulk else QUERY_TIMEOUT
         parts = [_post(texts[i:i + BATCH], timeout, query) for i in range(0, len(texts), BATCH)]
         return np.vstack(parts) if len(parts) > 1 else parts[0]
     except Exception as e:

@@ -158,11 +158,22 @@ def woocommerce_docs_push(license_id):
 
     from store_docs.fetch import fetch_and_store_store_docs
     if fetch_and_store_store_docs(tenant_row, reason="push"):
+        _refresh_routing(tenant_row)
         return jsonify({"status": "ok"}), 200
     return jsonify({"status": "not updated"}), 502
 
 
 # ── uploaded documents (Store Info tab) ──────────────────────────────────────
+
+def _refresh_routing(tenant_row) -> None:
+    """Rebuild the store's document index now (in the background), so the
+    change just saved is searchable at once instead of after the next message."""
+    try:
+        from doc_routing.context import refresh
+        refresh(tenant_row, g.__dict__.get("store_loader"))
+    except Exception as e:
+        logger.warning(f"doc routing refresh failed | tenant={getattr(tenant_row, 'license_id', None)} | {e}")
+
 
 def _store_call(license_id: str, purpose: str, label: str):
     """(tenant_row, None) for a signed call from this store's plugin, or
@@ -224,6 +235,7 @@ def woocommerce_docs_upload(license_id):
     except Exception as e:
         logger.error(f"DocsUpload: failed | tenant={license_id} | {type(e).__name__}: {e}", exc_info=True)
         return jsonify({"error": "MiraQ couldn't save the document right now. Try again in a minute."}), 503
+    _refresh_routing(tenant_row)
     return jsonify({"status": "ok", "document": saved, "usage": uploads.usage(tenant_row)}), 200
 
 
@@ -243,5 +255,7 @@ def woocommerce_docs_delete(license_id):
     except Exception as e:
         logger.error(f"DocsDelete: failed | tenant={license_id} | {type(e).__name__}: {e}")
         return jsonify({"error": "MiraQ couldn't delete the document right now. Try again in a minute."}), 503
+    if found:
+        _refresh_routing(tenant_row)
     # Already gone counts as done: the plugin's list just refreshes.
     return jsonify({"status": "ok" if found else "not found", "usage": usage}), 200
