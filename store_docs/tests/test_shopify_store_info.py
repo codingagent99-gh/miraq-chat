@@ -108,8 +108,19 @@ def tenant(monkeypatch):
 def test_returns_and_shipping_preselected_from_policies(shopify, tenant):
     info = sf.sources(tenant)
     assert info["saved"] is False
-    assert info["choices"] == {"shipping": "policy:SHIPPING_POLICY", "returns": "policy:REFUND_POLICY", "faq": ""}
+    # the Privacy policy is empty in this store, so Privacy isn't pre-selected
+    assert info["choices"] == {"shipping": "policy:SHIPPING_POLICY", "returns": "policy:REFUND_POLICY",
+                               "faq": "", "privacy": ""}
     assert info["warnings"] == {}
+
+
+def test_privacy_preselected_from_privacy_policy(shopify, tenant):
+    shopify.policies["PRIVACY_POLICY"]["body"] = "<h2>What we collect</h2><p>Your name and address for delivery.</p>"
+    assert sf.sources(tenant)["choices"]["privacy"] == "policy:PRIVACY_POLICY"
+    sf.fetch_and_store(tenant)
+    docs = {d["kind"]: d for d in storage.load_documents(tenant)}
+    assert docs["privacy"]["url"] == "https://shop.test/policies/privacy-policy"
+    assert docs["privacy"]["title"] == "Privacy policy"
 
 
 def test_empty_policy_is_not_preselected_or_offered(shopify, tenant):
@@ -122,8 +133,8 @@ def test_empty_policy_is_not_preselected_or_offered(shopify, tenant):
 def test_saved_picks_win(shopify, tenant):
     tenant.features[sf.CHOICES_KEY] = {"shipping": "", "returns": "", "faq": "page:111111111111"}
     info = sf.sources(tenant)
-    assert info["saved"] is True
-    assert info["choices"] == {"shipping": "", "returns": "", "faq": "page:111111111111"}
+    assert info["saved"] is True       # picks saved before Privacy existed: Privacy reads as none
+    assert info["choices"] == {"shipping": "", "returns": "", "faq": "page:111111111111", "privacy": ""}
 
 
 def test_warnings_for_unusable_picks(shopify, tenant):
@@ -235,7 +246,7 @@ def test_route_store_info_get_and_save(admin, tenant):
     assert r.status_code == 200 and r.get_json()["choices"]["returns"] == "policy:REFUND_POLICY"
     r = admin.post("/shopify/admin/store-info",
                    json={"shipping": "policy:SHIPPING_POLICY", "returns": "policy:REFUND_POLICY",
-                         "faq": "page:111111111111"})
+                         "faq": "page:111111111111", "privacy": ""})
     body = r.get_json()
     assert r.status_code == 200 and body["saved"] is True and body["choices"]["faq"] == "page:111111111111"
     assert {d["kind"] for d in storage.load_documents(tenant)} == {"shipping", "returns", "faq"}

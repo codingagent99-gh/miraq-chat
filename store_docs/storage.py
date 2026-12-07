@@ -22,7 +22,7 @@ from chat_logger import get_logger
 
 logger = get_logger("miraq_chat")
 
-KINDS = ("shipping", "returns", "faq")
+KINDS = ("shipping", "returns", "faq", "privacy")
 
 _ensured: set = set()
 _ensure_lock = threading.Lock()

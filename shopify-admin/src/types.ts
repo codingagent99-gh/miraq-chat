@@ -141,7 +141,7 @@ export interface Transcript {
 // GET/POST /shopify/admin/store-info (routes/shopify_admin.py,
 // store_docs/shopify_fetch.py). Custom-distribution apps only.
 
-export type StoreInfoKind = "shipping" | "returns" | "faq";
+export type StoreInfoKind = "shipping" | "returns" | "faq" | "privacy";
 
 /** "" (none), "policy:REFUND_POLICY" or "page:<id>". */
 export type StoreInfoChoices = Record<StoreInfoKind, string>;
@@ -159,8 +159,8 @@ export type StoreInfo =
   | {
       needs_permission: false;
       choices: StoreInfoChoices;
-      /** False until the merchant saves: Returns/Shipping are pre-selected
-       *  from the Refund and Shipping policies. */
+      /** False until the merchant saves: Returns/Shipping/Privacy are
+       *  pre-selected from the matching Shopify policies. */
       saved: boolean;
       /** Why a pick can't be used. */
       warnings: Partial<Record<StoreInfoKind, string>>;

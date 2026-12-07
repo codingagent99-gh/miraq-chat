@@ -3,7 +3,7 @@ import { ApiError, fetchStoreInfo, refreshStoreInfo, saveStoreInfo } from "../ap
 import type { StoreInfo, StoreInfoChoices, StoreInfoKind, StoreInfoOption } from "../types";
 
 // Store Info: which Shopify policy or Online Store page MiraQ quotes when a
-// shopper asks about shipping, returns or common questions — the Shopify
+// shopper asks about shipping, returns, privacy or common questions — the Shopify
 // counterpart of the WordPress plugin's Store Info tab
 // (store_docs/shopify_fetch.py). Custom-distribution apps only.
 
@@ -11,6 +11,7 @@ const KINDS: { kind: StoreInfoKind; label: string; policy: string }[] = [
   { kind: "shipping", label: "Shipping", policy: "Shipping policy" },
   { kind: "returns", label: "Returns & Refunds", policy: "Refund policy" },
   { kind: "faq", label: "FAQ", policy: "" },
+  { kind: "privacy", label: "Privacy policy", policy: "Privacy policy" },
 ];
 
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -104,9 +105,10 @@ export default function StoreInfoSection() {
   return (
     <s-section heading="Store info">
       <s-paragraph color="subdued">
-        Pick the policy or page that holds your shipping details, returns and refunds policy and
-        FAQ. When a shopper asks about these, the chat answers by quoting the matching part, with a
+        Pick the policy or page that holds your shipping details, returns and refunds policy, FAQ
+        and privacy policy. When a shopper asks about these, the chat answers by quoting the matching part, with a
         link to the page. If nothing is picked, the chat says it doesn't have that information.
+        The chat starts answering from them as soon as you save.
       </s-paragraph>
 
       {KINDS.map(({ kind, label, policy }) => {

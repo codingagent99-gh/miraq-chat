@@ -213,3 +213,16 @@ def test_staleness(store_db):
     store_db.ecommerce_backend = "shopify"
     store_db.features = {}
     assert not fetch.is_store_docs_stale(store_db)
+
+
+def test_privacy_kind_is_accepted():
+    """The plugin's Store Info tab has a Privacy policy picker (1.0.14+)."""
+    from store_docs.fetch import _valid_pages, build_documents
+    with open(os.path.join(FIX, "returns.html"), encoding="utf-8") as f:
+        html = f.read()
+    payload = {"version": 1, "pages": [{"kinds": ["privacy", "unknown"], "id": 3,
+                                        "url": "https://shop.test/privacy-policy/", "title": "Privacy Policy",
+                                        "modified_gmt": "2026-12-01 10:00:00", "content": html}]}
+    pages = _valid_pages(payload)
+    assert pages[0]["kinds"] == ["privacy"]                     # unknown kinds are dropped
+    assert [d["kind"] for d in build_documents(pages, [])] == ["privacy"]

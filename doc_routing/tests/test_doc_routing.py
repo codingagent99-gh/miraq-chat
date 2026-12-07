@@ -16,6 +16,7 @@ The repo's conftest.py loads a live store for every test, so run with:
 import json
 import logging
 import os
+from dataclasses import replace
 import time
 import zipfile
 import zlib
@@ -675,3 +676,88 @@ def test_channel_turn_has_read_more_button(built):
     btn = body["metadata"]["document"]["button"]
     assert [l.url for l in turn.links] == [btn["url"]]
     assert "Read more:" not in turn.text and body["metadata"]["verbatim"].split("\n")[-1][:30] in turn.text
+
+
+# ── MiraQ's own documents answer only when the shopper asks about MiraQ ─────
+
+def _passage(data):
+    return (data or {}).get("metadata", {}).get("document", {}).get("passage", "")
+
+
+def test_privacy_question_without_miraq_never_quotes_miraq(app, tenant, with_miraq):
+    loader = FakeLoader()
+    _ready(tenant, loader)
+    data = _call(app, tenant, loader, "how long do you keep chat history")
+    assert not _passage(data).startswith("miraq:")             # the store's documents, or nothing
+
+
+@pytest.fixture()
+def with_miraq(monkeypatch, policy_doc):
+    """The tenant fixture leaves our own documents out; these tests need them."""
+    md = miraq_docs.MiraqDoc(key="privacy_policy", title="MiraQ privacy policy", doc=policy_doc)
+    monkeypatch.setattr(miraq_docs, "load_miraq_docs", lambda: [md])
+    monkeypatch.setattr(context, "load_miraq_docs", lambda: [md])    # context imported it by name
+
+
+def _miraq_hidden(ctx, message):
+    from doc_routing.route import _hidden_for
+    hidden = _hidden_for(ctx, message)
+    miraq = {i for i, u in enumerate(ctx.docs.units) if u.source == "miraq"}
+    store = {i for i, u in enumerate(ctx.docs.units) if u.source == "store"}
+    assert miraq and store and not (hidden & store)            # store passages are never hidden here
+    return miraq <= hidden, not (miraq & hidden)
+
+
+@pytest.mark.parametrize("q", ["how long does MiraQ keep chat history",
+                               "how long does miraq keep my chat history?",
+                               "What is MiraQ's privacy policy"])
+def test_naming_miraq_lets_miraqs_policy_answer(tenant, with_miraq, q):
+    ctx = _ready(tenant, FakeLoader())
+    all_hidden, none_hidden = _miraq_hidden(ctx, q)
+    assert none_hidden
+
+
+@pytest.mark.parametrize("q", ["how long do you keep chat history", "what is your privacy policy",
+                               "do you share my address with anyone"])
+def test_other_questions_hide_miraqs_policy(tenant, with_miraq, q):
+    ctx = _ready(tenant, FakeLoader())
+    all_hidden, none_hidden = _miraq_hidden(ctx, q)
+    assert all_hidden
+
+
+def test_names_come_from_docs_json(tenant, with_miraq, monkeypatch):
+    monkeypatch.setattr(miraq_docs, "names_by_key", lambda: {"privacy_policy": ("this chat",)})
+    ctx = _ready(tenant, FakeLoader())
+    assert _miraq_hidden(ctx, "how long does this chat keep history")[1]
+    assert _miraq_hidden(ctx, "how long does MiraQ keep chat history")[0]
+
+
+def test_deleted_documents_stay_hidden_too(tenant, with_miraq):
+    from doc_routing.route import _hidden_for
+    ctx = _ready(tenant, FakeLoader())
+    store_i = next(i for i, u in enumerate(ctx.docs.units) if u.source == "store")
+    view = replace(ctx, hidden_units=frozenset({store_i}))
+    assert store_i in _hidden_for(view, "what does MiraQ store")
+
+
+def test_docs_json_asked_as_is_read(tmp_path, monkeypatch):
+    import json as _json
+    meta = {"privacy_policy.docx": {"asked_as": ["MiraQ", " this chat ", ""]}}
+    built = tmp_path / "built"
+    built.mkdir()
+    payload = {"title": "Privacy", "url": "", "sections": [
+        {"id": "intro", "number": "", "title": "Privacy", "heading": "", "paragraphs": ["We keep chats 30 days."]}]}
+    (built / "privacy_policy.json").write_text(_json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(config, "BUILT_DIR", str(built))
+    doc = miraq_docs._load_one(str(tmp_path / "privacy_policy.docx"), meta)
+    assert doc.asked_as == ("MiraQ", "this chat")
+    assert miraq_docs._load_one(str(tmp_path / "privacy_policy.docx"), {}).asked_as == ("MiraQ",)
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("What is MiraQ's privacy policy?", True), ("miraq privacy", True), ("MIRAQ", True),
+    ("miraqx privacy", False), ("privacy policy", False), ("", False),
+])
+def test_asks_about_whole_words(message, expected):
+    from doc_routing.miraq_docs import asks_about
+    assert asks_about(message, ("MiraQ",)) is expected

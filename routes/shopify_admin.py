@@ -833,7 +833,7 @@ def admin_store_info():
 @shopify_admin_bp.route("/shopify/admin/store-info", methods=["POST"])
 def admin_store_info_save():
     """Save the picks, then fetch the chosen content and rebuild the index.
-    Body: {"shipping": "...", "returns": "...", "faq": "..."}, each "" (none),
+    Body: {"shipping": "...", "returns": "...", "faq": "...", "privacy": "..."}, each "" (none),
     "policy:<TYPE>" or "page:<id>"."""
     from store_docs import shopify_fetch
     from store_docs.storage import KINDS

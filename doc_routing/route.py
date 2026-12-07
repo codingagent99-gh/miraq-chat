@@ -68,6 +68,26 @@ def decide(d: float, s: float, cal, catalog_hits: bool) -> str:
     return "unsure"
 
 
+def _hidden_for(ctx, message: str):
+    """Passages the router must skip for this message: those of a deleted
+    document (ctx.hidden_units), plus our own documents unless the shopper is
+    asking about us — otherwise the store's documents answer (a store's
+    privacy question gets the store's policy, not MiraQ's)."""
+    from doc_routing.miraq_docs import DEFAULT_ASKED_AS, asks_about, names_by_key
+    names = names_by_key()
+    hidden = set(ctx.hidden_units)
+    asked: dict = {}
+    for i, u in enumerate(ctx.docs.units):
+        if u.source != "miraq":
+            continue
+        key = u.key.split(":")[1]
+        if key not in asked:
+            asked[key] = asks_about(message, names.get(key, DEFAULT_ASKED_AS))
+        if not asked[key]:
+            hidden.add(i)
+    return frozenset(hidden)
+
+
 def route_documents(*, tenant, store_loader, conversation, message, intent, entities, confidence,
                     flow_state, page, start_time):
     try:
@@ -95,7 +115,7 @@ def route_documents(*, tenant, store_loader, conversation, message, intent, enti
         if q_vec is None:
             return None
 
-        match = ctx.docs.best(message, q_vec, hidden_units=ctx.hidden_units)
+        match = ctx.docs.best(message, q_vec, hidden_units=_hidden_for(ctx, message))
         s, cat_top = ctx.catalog.best(q_vec)
         d = match.d if match else 0.0
         cal = ctx.calibration

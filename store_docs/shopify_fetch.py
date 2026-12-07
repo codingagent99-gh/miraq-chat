@@ -1,5 +1,5 @@
 """
-store_docs/shopify_fetch.py — Store Info (Shipping / Returns & Refunds / FAQ)
+store_docs/shopify_fetch.py — Store Info (Shipping / Returns & Refunds / FAQ / Privacy)
 for stores on a custom-distribution Shopify app: the Shopify counterpart of
 store_docs/fetch.py, which reads WordPress pages through the plugin.
 
@@ -9,9 +9,9 @@ section of the admin page):
   * one of its Online Store pages                        — "page:<numeric id>"
   * nothing                                              — ""
 
-Until the store saves its picks, Returns uses the Refund policy and Shipping
-the Shipping policy, when those have text (like WordPress pre-selecting
-WooCommerce's returns page). The picks live on the control-plane row as
+Until the store saves its picks, Returns uses the Refund policy, Shipping the
+Shipping policy and Privacy the Privacy policy, when those have text (like
+WordPress pre-selecting WooCommerce's returns page and the site's privacy page). The picks live on the control-plane row as
 tenants.features["store_docs_choices"]; features["store_docs"] keeps the last
 check time, as for WordPress.
 
@@ -41,7 +41,7 @@ from store_docs.storage import KINDS
 logger = get_logger("miraq_chat")
 
 CHOICES_KEY = "store_docs_choices"
-DEFAULT_POLICY = {"returns": "REFUND_POLICY", "shipping": "SHIPPING_POLICY"}
+DEFAULT_POLICY = {"returns": "REFUND_POLICY", "shipping": "SHIPPING_POLICY", "privacy": "PRIVACY_POLICY"}
 _MAX_PAGES = 1000           # pages offered in the picker (4 requests of 250)
 
 _POLICIES_QUERY = """
@@ -130,8 +130,8 @@ def saved_choices(tenant) -> Optional[Dict[str, str]]:
 
 
 def effective_choices(tenant, policies: Dict[str, dict]) -> Tuple[Dict[str, str], bool]:
-    """(choices, saved). Unsaved: Returns/Shipping default to the matching
-    Shopify policy when it has text."""
+    """(choices, saved). Unsaved: Returns/Shipping/Privacy default to the
+    matching Shopify policy when it has text."""
     saved = saved_choices(tenant)
     if saved is not None:
         return saved, True
