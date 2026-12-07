@@ -72,7 +72,7 @@ def route_documents(*, tenant, store_loader, conversation, message, intent, enti
                     flow_state, page, start_time):
     try:
         from store_registry import get_tenant_features
-        mode = mode_for(get_tenant_features() or tenant)
+        mode = mode_for(get_tenant_features() or tenant, tenant)
     except Exception:
         mode = "off"
     if mode == "off":

@@ -9,7 +9,11 @@ every chat message, so a change applies from the next message; no restart.
     python set_doc_routing.py --shop tiles.example.com shadow  # log only, shoppers see no change
     python set_doc_routing.py --shop tiles.example.com on      # answer from documents
     python set_doc_routing.py --shop tiles.example.com off
-    python set_doc_routing.py --shop tiles.example.com default # remove: use DOC_ROUTING_DEFAULT
+    python set_doc_routing.py --shop tiles.example.com default # remove the store's own setting
+
+A store with no setting of its own is automatic: on as soon as it has a Store
+Info page/policy or an uploaded document, off when it has none (unless
+DOC_ROUTING_DEFAULT is set in .env, which then applies instead).
 
 --shop matches the shopify domain, site domain or db name. Run on the server,
 from the project folder (it needs the project's .env).
@@ -65,7 +69,12 @@ def main() -> int:
 
     for t in tenants:
         stored = rows.get(t.tenant_id)
-        shown = stored if stored in MODES else f"{DEFAULT_MODE} (default)"
+        if stored in MODES:
+            shown = stored
+        elif DEFAULT_MODE is not None:
+            shown = f"{DEFAULT_MODE} (DOC_ROUTING_DEFAULT)"
+        else:
+            shown = "auto (on when the store has documents)"
         print(f"{t.shop:<40} {t.status:<10} {shown}")
     return 0
 
