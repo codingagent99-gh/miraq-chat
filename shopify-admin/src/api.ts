@@ -2,6 +2,8 @@ import type {
   ConversationPage,
   DocumentUploaded,
   DocumentsList,
+  Handoff,
+  HandoffSettings,
   StoreInfo,
   StoreInfoChoices,
   InstagramAttempt,
@@ -110,3 +112,9 @@ export const uploadDocument = (filename: string, title: string, contentB64: stri
 
 export const deleteDocument = (id: string) =>
   call<DocumentsList>("admin/documents/delete", "POST", { id });
+
+/** Human support: the WhatsApp number shoppers are sent to when they ask for a person. */
+export const fetchSupport = () => call<Handoff>("admin/support", "GET");
+
+export const saveSupport = (settings: HandoffSettings) =>
+  call<Handoff>("admin/support", "POST", settings);

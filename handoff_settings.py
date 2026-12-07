@@ -14,6 +14,10 @@ ways (same pattern as branding):
   * POST /webhooks/woocommerce/<license_id>/support-push   right after a save
   * the "handoff" block of GET miraq/v1/branding           on the 24h sweep
 
+On Shopify it is set from the embedded admin page's Human support section
+(POST /shopify/admin/support in routes/shopify_admin.py), custom apps only
+for now.
+
 Fail-safe: a store that has not set this up, has switched it off, or holds a
 number that is not a plausible international number gets NO link — the
 handler answers with its "can't connect you" reply instead. There is no

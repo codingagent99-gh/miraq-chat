@@ -104,7 +104,12 @@ def build_documents(pages: List[dict], existing: List[dict]) -> List[dict]:
         for kind in p["kinds"]:
             prev = old.get((kind, p["page_id"], p["modified_gmt"])) if p["modified_gmt"] else None
             if prev is not None:
-                docs.append({**prev, "title": p["title"] or prev.get("title"), "url": p["url"]})
+                doc = {**prev, "title": p["title"] or prev.get("title"), "url": p["url"]}
+                if prev.get("url") != p["url"]:
+                    # A new link alone must still reach the chat: a fresh fetched_at
+                    # changes storage.signature(), which rebuilds the routing index.
+                    doc.pop("fetched_at", None)
+                docs.append(doc)
                 continue
             if p["page_id"] not in parsed:
                 parsed[p["page_id"]] = parse_page(p["content"], p["title"])

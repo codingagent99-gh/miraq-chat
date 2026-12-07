@@ -165,6 +165,16 @@ def _policies(tenant) -> Tuple[Dict[str, dict], str]:
     return policies, domain
 
 
+def _policy_url(domain: str, policy_type: str) -> str:
+    """The policy on the store's own site, e.g. <domain>/policies/privacy-policy.
+
+    Not the policy's `url` from the Admin API: that is Shopify's hosted copy on
+    checkout.shopify.com, which takes the shopper off the store. Every store
+    serves its policies at /policies/<type in lower case, dashes>.
+    """
+    return f"{domain}/policies/{policy_type.lower().replace('_', '-')}"
+
+
 def _pages(tenant) -> List[dict]:
     out, after = [], None
     while len(out) < _MAX_PAGES:
@@ -246,9 +256,9 @@ def collect_pages(tenant) -> List[dict]:
     for source, kinds in by_source.items():
         if source.startswith("policy:"):
             p = policies.get(source[7:])
-            if not p or not _text_of(p.get("body") or "") or not str(p.get("url") or "").startswith("http"):
+            if not p or not _text_of(p.get("body") or ""):
                 continue
-            out.append({"kinds": kinds, "page_id": _surrogate_id(source), "url": p["url"],
+            out.append({"kinds": kinds, "page_id": _surrogate_id(source), "url": _policy_url(domain, source[7:]),
                         "title": _POLICY_LABELS.get(source[7:], p.get("title") or ""),
                         "modified_gmt": p.get("updatedAt") or None, "content": p.get("body") or ""})
         else:

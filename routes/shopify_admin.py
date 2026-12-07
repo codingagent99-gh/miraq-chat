@@ -22,6 +22,8 @@ the store and the app:
     POST /shopify/admin/instagram/choose        choose one of several accounts
     GET  /shopify/admin/conversations           recent shopper chats (read-only)
     GET  /shopify/admin/conversations/<id>      one chat's transcript
+    GET  /shopify/admin/support                 human support (WhatsApp) settings
+    POST /shopify/admin/support                 save them (custom apps only for now)
 
 CONVERSATIONS (App Store requirement 5.1.5)
 -------------------------------------------
@@ -424,6 +426,8 @@ def _status_payload(shop: str, app):
         "instagram": _instagram(shop, tenant),
         "store_docs": {"available": _store_docs_offered(shop) and tenant is not None
                        and tenant.status != "archived"},
+        "handoff": {"available": _handoff_offered(shop) and tenant is not None
+                    and tenant.status != "archived"},
         "support": {k: v for k, v in _SUPPORT.items() if v},
     }
 
@@ -945,3 +949,89 @@ def admin_documents_delete():
     except Exception as e:
         logger.error(f"shopify admin: delete failed | shop={shop} | {type(e).__name__}: {e}")
         return jsonify({"error": "MiraQ couldn't delete the document right now. Try again in a minute."}), 503
+
+
+# ── Human support (WhatsApp handoff) ─────────────────────────────────────────
+# The Shopify counterpart of the WordPress plugin's Support tab: when a shopper
+# asks the chat for a person, the chat replies with a WhatsApp click-to-chat
+# link to the number set here (handlers/handoff_handler.py). Stored the same
+# way as WordPress, tenants.features["handoff"] (handoff_settings.py), with the
+# same checks. Custom-distribution apps only for now, like Store Info.
+
+def _handoff_offered(shop: str) -> bool:
+    try:
+        return bool(app_for_shop(shop).custom)
+    except Exception:
+        return False
+
+
+def _handoff_tenant(shop: str):
+    """(tenant, None) for a store that can set human support, else (None, error response)."""
+    if not _handoff_offered(shop):
+        return None, (jsonify({"error": "not_available"}), 404)
+    tenant = Tenant.query.filter_by(shopify_domain=shop).first()
+    if tenant is None or tenant.status == "archived":
+        return None, (jsonify({"error": "store not found"}), 404)
+    return tenant, None
+
+
+def _commit_tenant() -> None:
+    db.session.commit()
+
+
+def _handoff_payload(tenant) -> dict:
+    import handoff_settings
+    from handlers.handoff_handler import build_whatsapp_link
+    s = handoff_settings.from_features(tenant.features)
+    return {
+        "enabled": s.enabled,
+        "whatsapp_phone": s.whatsapp_phone,
+        "prefill": s.prefill,
+        "prefill_max": handoff_settings.PREFILL_MAX_LEN,
+        # The link shoppers get, for the page's test link; None while it can't be shown.
+        "link": build_whatsapp_link(s.whatsapp_phone, s.prefill) if s.usable else None,
+    }
+
+
+@shopify_admin_bp.route("/shopify/admin/support", methods=["GET"])
+def admin_support():
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _handoff_tenant(shop)
+    if err:
+        return err
+    return jsonify(_handoff_payload(tenant)), 200
+
+
+@shopify_admin_bp.route("/shopify/admin/support", methods=["POST"])
+def admin_support_save():
+    """Body: {"enabled": bool, "whatsapp_phone": "919876543210", "prefill": "..."}.
+    Refuses rather than saving something the chat would treat as "no number"."""
+    import handoff_settings
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _handoff_tenant(shop)
+    if err:
+        return err
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "malformed payload"}), 400
+    clean = handoff_settings.normalize(body)
+    phone = clean["whatsapp_phone"]
+    if phone and not handoff_settings.is_valid_phone(phone):
+        return jsonify({"error": "Enter the WhatsApp number in international format: country code then "
+                                 "number, 8 to 15 digits, no leading zero (e.g. 919876543210)."}), 400
+    if clean["enabled"] and not phone:
+        return jsonify({"error": "Add a WhatsApp number to turn on human support."}), 400
+    try:
+        handoff_settings.apply_to_tenant(tenant, clean)
+        _commit_tenant()
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"shopify admin: support save failed | shop={shop} | {type(e).__name__}: {e}")
+        return jsonify({"error": "MiraQ couldn't save your support settings right now. Try again."}), 503
+    logger.info(f"shopify admin: support saved | shop={shop} enabled={clean['enabled']} "
+                f"usable={handoff_settings.from_features(tenant.features).usable}")
+    return jsonify(_handoff_payload(tenant)), 200

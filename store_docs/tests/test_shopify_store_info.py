@@ -34,12 +34,12 @@ class FakeShopify:
     def __init__(self):
         self.policies = {
             "REFUND_POLICY": {"type": "REFUND_POLICY", "title": "Refund policy", "body": REFUND_HTML,
-                              "url": "https://shop.test/policies/refund-policy", "updatedAt": "2026-12-01T10:00:00Z"},
+                              "url": "https://checkout.shopify.com/1/policies/11.html?locale=en", "updatedAt": "2026-12-01T10:00:00Z"},
             "SHIPPING_POLICY": {"type": "SHIPPING_POLICY", "title": "Shipping policy", "body": SHIPPING_HTML,
-                                "url": "https://shop.test/policies/shipping-policy",
+                                "url": "https://checkout.shopify.com/1/policies/12.html?locale=en",
                                 "updatedAt": "2026-12-01T10:00:00Z"},
             "PRIVACY_POLICY": {"type": "PRIVACY_POLICY", "title": "Privacy policy", "body": "",
-                               "url": "https://shop.test/policies/privacy-policy", "updatedAt": None},
+                               "url": "https://checkout.shopify.com/1/policies/13.html?locale=en", "updatedAt": None},
         }
         self.pages = {
             "111111111111": {"id": "gid://shopify/Page/111111111111", "title": "FAQ", "handle": "faq",
@@ -119,7 +119,7 @@ def test_privacy_preselected_from_privacy_policy(shopify, tenant):
     assert sf.sources(tenant)["choices"]["privacy"] == "policy:PRIVACY_POLICY"
     sf.fetch_and_store(tenant)
     docs = {d["kind"]: d for d in storage.load_documents(tenant)}
-    assert docs["privacy"]["url"] == "https://shop.test/policies/privacy-policy"
+    assert docs["privacy"]["url"] == "https://www.tiles.test/policies/privacy-policy"
     assert docs["privacy"]["title"] == "Privacy policy"
 
 
@@ -159,7 +159,7 @@ def test_collect_policies_and_pages(shopify, tenant):
                                        "faq": "page:111111111111"}
     pages = {tuple(p["kinds"]): p for p in sf.collect_pages(tenant)}
     refund = pages[("shipping", "returns")]                  # one policy picked for two kinds, read once
-    assert refund["url"] == "https://shop.test/policies/refund-policy"
+    assert refund["url"] == "https://www.tiles.test/policies/refund-policy"
     assert refund["title"] == "Refund policy" and refund["modified_gmt"] == "2026-12-01T10:00:00Z"
     faq = pages[("faq",)]
     assert faq["url"] == "https://www.tiles.test/pages/faq"
@@ -176,7 +176,7 @@ def test_fetch_and_store_saves_documents(shopify, tenant):
     assert sf.fetch_and_store(tenant, reason="test") is True
     docs = {d["kind"]: d for d in storage.load_documents(tenant)}
     assert set(docs) == {"shipping", "returns"}
-    assert docs["returns"]["url"] == "https://shop.test/policies/refund-policy"
+    assert docs["returns"]["url"] == "https://www.tiles.test/policies/refund-policy"
     assert any("30 days" in p for s in docs["returns"]["sections"] for p in s["paragraphs"])
     assert tenant.features["store_docs"]["kinds"] == ["returns", "shipping"]
 
@@ -192,6 +192,23 @@ def test_unchanged_policy_is_not_parsed_again(shopify, tenant, monkeypatch):
     shopify.policies["SHIPPING_POLICY"]["updatedAt"] = "2026-12-05T09:00:00Z"
     sf.fetch_and_store(tenant)
     assert calls == ["Shipping policy"]
+
+
+def test_policy_links_point_at_the_storefront(shopify, tenant):
+    """Shopify's own policy url is its checkout-hosted copy; the chat links the store's page instead,
+    and stored links pick up the new address on the next read even when the policy is unchanged."""
+    sf.fetch_and_store(tenant)
+    docs = {d["kind"]: d for d in storage.load_documents(tenant)}
+    assert docs["shipping"]["url"] == "https://www.tiles.test/policies/shipping-policy"
+    assert all("checkout.shopify.com" not in d["url"] for d in docs.values())
+    assert sf._policy_url("https://shop.test", "TERMS_OF_SERVICE") == "https://shop.test/policies/terms-of-service"
+    old = [dict(d, url="https://checkout.shopify.com/1/policies/12.html") for d in storage.load_documents(tenant)]
+    built = fetch_mod.build_documents(sf.collect_pages(tenant), old)
+    assert {d["url"] for d in built if d["kind"] == "shipping"} == {"https://www.tiles.test/policies/shipping-policy"}
+    shipping = next(d for d in built if d["kind"] == "shipping")
+    assert "fetched_at" not in shipping      # stored as new, so the routing index is rebuilt
+    same = fetch_mod.build_documents(sf.collect_pages(tenant), storage.load_documents(tenant))
+    assert all(d.get("fetched_at") for d in same)   # unchanged link: kept as it was
 
 
 def test_unpicking_removes_the_document(shopify, tenant):

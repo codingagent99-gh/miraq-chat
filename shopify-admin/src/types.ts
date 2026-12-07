@@ -97,6 +97,8 @@ export interface Status {
   instagram: InstagramStatus;
   /** Store Info and Documents sections: custom-distribution apps only. */
   store_docs: { available: boolean };
+  /** Human support (WhatsApp handoff) section: custom-distribution apps only for now. */
+  handoff: { available: boolean };
   support: Support;
 }
 
@@ -195,4 +197,21 @@ export interface DocumentsList {
 
 export interface DocumentUploaded extends DocumentsList {
   document: UploadedDocument & { replaced: boolean };
+}
+
+// GET/POST /shopify/admin/support (routes/shopify_admin.py, handoff_settings.py).
+// The same settings as the WordPress plugin's Support tab.
+
+export interface HandoffSettings {
+  enabled: boolean;
+  /** Digits only, international format: country code then number. */
+  whatsapp_phone: string;
+  /** Typed into the shopper's WhatsApp message box. */
+  prefill: string;
+}
+
+export interface Handoff extends HandoffSettings {
+  prefill_max: number;
+  /** The link shoppers get; null while it's off or has no valid number. */
+  link: string | null;
 }
