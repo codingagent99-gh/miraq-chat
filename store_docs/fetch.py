@@ -17,6 +17,9 @@ row as tenants.features["store_docs"] so the sweep knows when to come back.
 Non-fatal: on any failure the stored documents stay as they were and the
 next sweep tries again. A plugin without the Store Info tab answers 404;
 that just records the check, so it isn't retried every tick.
+
+Stores on a custom-distribution Shopify app get the same daily refresh; their
+pages and policies are read by store_docs/shopify_fetch.py.
 """
 
 from __future__ import annotations
@@ -39,8 +42,20 @@ def _eligible(tenant) -> bool:
     return (tenant.ecommerce_backend or "woocommerce") == "woocommerce" and bool(tenant.wp_base_url)
 
 
+def _shopify_eligible(tenant) -> bool:
+    """A store on a custom-distribution Shopify app (the public app doesn't
+    offer Store Info yet)."""
+    if getattr(tenant, "ecommerce_backend", None) != "shopify" or not getattr(tenant, "shopify_domain", None):
+        return False
+    try:
+        from shopify_apps import app_for_shop
+        return bool(app_for_shop(tenant.shopify_domain).custom)
+    except Exception:
+        return False
+
+
 def is_store_docs_stale(tenant) -> bool:
-    if not _eligible(tenant):
+    if not (_eligible(tenant) or _shopify_eligible(tenant)):
         return False
     checked = ((tenant.features or {}).get(FEATURE_KEY) or {}).get("checked_at")
     if not checked:
@@ -102,6 +117,9 @@ def build_documents(pages: List[dict], existing: List[dict]) -> List[dict]:
 
 def fetch_and_store_store_docs(tenant, reason: str = "sweep") -> bool:
     """Refresh one store's documents. True when the stored set was updated."""
+    if _shopify_eligible(tenant):
+        from store_docs.shopify_fetch import fetch_and_store
+        return fetch_and_store(tenant, reason=reason)
     if not _eligible(tenant):
         return False
     from http_profiles import send as http_send

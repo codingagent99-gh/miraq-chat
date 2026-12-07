@@ -1,5 +1,9 @@
 import type {
   ConversationPage,
+  DocumentUploaded,
+  DocumentsList,
+  StoreInfo,
+  StoreInfoChoices,
   InstagramAttempt,
   InstagramChooseResult,
   InstagramSettings,
@@ -83,3 +87,26 @@ export const fetchConversations = (before?: string) => {
 
 export const fetchTranscript = (id: string) =>
   call<Transcript>(`admin/conversations/${encodeURIComponent(id)}`, "GET");
+
+/** Store Info: the options, the current picks and any warnings. */
+export const fetchStoreInfo = () => call<StoreInfo>("admin/store-info", "GET");
+
+/** Save the picks; the backend reads the chosen content at once. */
+export const saveStoreInfo = (choices: StoreInfoChoices) =>
+  call<StoreInfo>("admin/store-info", "POST", choices);
+
+/** Read the chosen policies/pages again (after editing them in Shopify). */
+export const refreshStoreInfo = () => call<StoreInfo>("admin/store-info/refresh", "POST");
+
+export const fetchDocuments = () => call<DocumentsList>("admin/documents", "GET");
+
+/** The whole .docx goes as base64 in the JSON body. */
+export const uploadDocument = (filename: string, title: string, contentB64: string) =>
+  call<DocumentUploaded>("admin/documents", "POST", {
+    filename,
+    title,
+    content_b64: contentB64,
+  });
+
+export const deleteDocument = (id: string) =>
+  call<DocumentsList>("admin/documents/delete", "POST", { id });

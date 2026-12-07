@@ -95,6 +95,8 @@ export interface Status {
   embed_url: string;
   widget: WidgetState;
   instagram: InstagramStatus;
+  /** Store Info and Documents sections: custom-distribution apps only. */
+  store_docs: { available: boolean };
   support: Support;
 }
 
@@ -134,4 +136,63 @@ export interface Transcript {
   messages: TranscriptMessage[];
   /** More messages than the backend returns for one conversation. */
   truncated: boolean;
+}
+
+// GET/POST /shopify/admin/store-info (routes/shopify_admin.py,
+// store_docs/shopify_fetch.py). Custom-distribution apps only.
+
+export type StoreInfoKind = "shipping" | "returns" | "faq";
+
+/** "" (none), "policy:REFUND_POLICY" or "page:<id>". */
+export type StoreInfoChoices = Record<StoreInfoKind, string>;
+
+export interface StoreInfoOption {
+  value: string;
+  label: string;
+  /** False for a policy with no text or an unpublished page. */
+  usable: boolean;
+}
+
+export type StoreInfo =
+  /** The store hasn't approved reading its policies and pages yet. */
+  | { needs_permission: true }
+  | {
+      needs_permission: false;
+      choices: StoreInfoChoices;
+      /** False until the merchant saves: Returns/Shipping are pre-selected
+       *  from the Refund and Shipping policies. */
+      saved: boolean;
+      /** Why a pick can't be used. */
+      warnings: Partial<Record<StoreInfoKind, string>>;
+      policies: StoreInfoOption[];
+      pages: StoreInfoOption[];
+      /** When MiraQ last read the chosen content (ISO), if ever. */
+      checked_at: string | null;
+    };
+
+// GET/POST /shopify/admin/documents (store_docs/uploads.py).
+
+export interface UploadedDocument {
+  id: string;
+  filename: string;
+  /** Shown when the chat quotes it. */
+  title: string;
+  size_bytes: number;
+  uploaded_at: string | null;
+}
+
+export interface DocumentsUsage {
+  files: number;
+  used_bytes: number;
+  max_files: number;
+  max_total_bytes: number;
+}
+
+export interface DocumentsList {
+  documents: UploadedDocument[];
+  usage: DocumentsUsage;
+}
+
+export interface DocumentUploaded extends DocumentsList {
+  document: UploadedDocument & { replaced: boolean };
 }

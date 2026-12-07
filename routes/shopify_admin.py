@@ -422,6 +422,8 @@ def _status_payload(shop: str, app):
         ),
         "widget": _widget_state(shop),
         "instagram": _instagram(shop, tenant),
+        "store_docs": {"available": _store_docs_offered(shop) and tenant is not None
+                       and tenant.status != "archived"},
         "support": {k: v for k, v in _SUPPORT.items() if v},
     }
 
@@ -760,3 +762,186 @@ def admin_conversation(conversation_id):
     resp = jsonify(found)
     resp.headers["Cache-Control"] = "no-store"
     return resp, 200
+
+
+# ── Store Info and documents (custom apps only) ──────────────────────────────
+#
+# The Shopify counterpart of the WordPress plugin's Store Info tab: pick the
+# policy or page the chat quotes for Shipping / Returns & Refunds / FAQ
+# (store_docs/shopify_fetch.py), and upload Word documents
+# (store_docs/uploads.py). Only custom-distribution apps offer it for now, so
+# the public app in App Store review is unchanged.
+
+def _store_docs_offered(shop: str) -> bool:
+    try:
+        return bool(app_for_shop(shop).custom)
+    except Exception:
+        return False
+
+
+def _docs_tenant(shop: str):
+    """(tenant, None) for a store that can use Store Info, else (None, error response)."""
+    if not _store_docs_offered(shop):
+        return None, (jsonify({"error": "not_available"}), 404)
+    tenant = Tenant.query.filter_by(shopify_domain=shop).first()
+    if tenant is None or tenant.status == "archived":
+        return None, (jsonify({"error": "store not found"}), 404)
+    if not tenant.db_name:
+        return None, (jsonify({"error": "MiraQ is still setting up your store. Try again in a few minutes."}), 409)
+    return tenant, None
+
+
+def _refresh_routing(tenant) -> None:
+    """Rebuild the store's document index now, so a change is searchable at once."""
+    try:
+        from doc_routing.context import refresh
+        from store_registry import get_tenant_registry
+        refresh(tenant, get_tenant_registry().get_loader(tenant))
+    except Exception as e:
+        logger.warning(f"shopify admin: doc routing refresh failed | shop={tenant.shopify_domain} | {e}")
+
+
+def _store_info_payload(tenant):
+    """(payload, None) or (None, error response)."""
+    from store_docs import shopify_fetch
+    try:
+        data = shopify_fetch.sources(tenant)
+    except shopify_fetch.NeedsPermission:
+        return {"needs_permission": True}, None
+    except Exception as e:
+        db.session.rollback()
+        logger.warning(f"shopify admin: store info unavailable | shop={tenant.shopify_domain} | "
+                       f"{type(e).__name__}: {e}")
+        return None, (jsonify({"error": "MiraQ couldn't read your store's pages right now. Try again."}), 503)
+    data["needs_permission"] = False
+    data["checked_at"] = ((tenant.features or {}).get("store_docs") or {}).get("checked_at")
+    return data, None
+
+
+@shopify_admin_bp.route("/shopify/admin/store-info", methods=["GET"])
+def admin_store_info():
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _docs_tenant(shop)
+    if err:
+        return err
+    data, err = _store_info_payload(tenant)
+    return err or (jsonify(data), 200)
+
+
+@shopify_admin_bp.route("/shopify/admin/store-info", methods=["POST"])
+def admin_store_info_save():
+    """Save the picks, then fetch the chosen content and rebuild the index.
+    Body: {"shipping": "...", "returns": "...", "faq": "..."}, each "" (none),
+    "policy:<TYPE>" or "page:<id>"."""
+    from store_docs import shopify_fetch
+    from store_docs.storage import KINDS
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _docs_tenant(shop)
+    if err:
+        return err
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "malformed payload"}), 400
+    choices = {k: str(body.get(k) or "") for k in KINDS}
+    if not all(shopify_fetch.valid_choice(v) for v in choices.values()):
+        return jsonify({"error": "malformed payload"}), 400
+    shopify_fetch.save_choices(tenant, choices)
+    shopify_fetch.fetch_and_store(tenant, reason="saved")
+    _refresh_routing(tenant)
+    logger.info(f"shopify admin: store info saved | shop={shop} choices={choices}")
+    data, err = _store_info_payload(tenant)
+    return err or (jsonify(data), 200)
+
+
+@shopify_admin_bp.route("/shopify/admin/store-info/refresh", methods=["POST"])
+def admin_store_info_refresh():
+    """Fetch the chosen policies/pages again now (after editing them in Shopify)."""
+    from store_docs import shopify_fetch
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _docs_tenant(shop)
+    if err:
+        return err
+    shopify_fetch.fetch_and_store(tenant, reason="refresh")
+    _refresh_routing(tenant)
+    data, err = _store_info_payload(tenant)
+    return err or (jsonify(data), 200)
+
+
+@shopify_admin_bp.route("/shopify/admin/documents", methods=["GET"])
+def admin_documents():
+    from store_docs import uploads
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _docs_tenant(shop)
+    if err:
+        return err
+    try:
+        return jsonify({"documents": uploads.list_uploads(tenant), "usage": uploads.usage(tenant)}), 200
+    except Exception as e:
+        logger.error(f"shopify admin: documents unavailable | shop={shop} | {type(e).__name__}: {e}")
+        return jsonify({"error": "MiraQ couldn't load your documents right now. Try again."}), 503
+
+
+@shopify_admin_bp.route("/shopify/admin/documents", methods=["POST"])
+def admin_documents_upload():
+    """Body: {"filename", "title" (optional), "content_b64"}; same rules as the
+    WordPress plugin's upload (store_docs/uploads.py)."""
+    import base64
+    import binascii
+    from store_docs import uploads
+    if (request.content_length or 0) > uploads.MAX_TOTAL_BYTES * 4 // 3 + 64 * 1024:
+        return jsonify({"error": f"Documents can be up to {uploads._mb(uploads.MAX_TOTAL_BYTES)} in total."}), 413
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _docs_tenant(shop)
+    if err:
+        return err
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("content_b64"), str):
+        return jsonify({"error": "malformed payload"}), 400
+    try:
+        data = base64.b64decode(body["content_b64"], validate=True)
+    except (binascii.Error, ValueError):
+        return jsonify({"error": "malformed payload"}), 400
+    try:
+        saved = uploads.add_upload(tenant, str(body.get("filename") or ""), data,
+                                   title=str(body.get("title") or ""))
+    except uploads.UploadError as e:
+        logger.info(f"shopify admin: upload refused | shop={shop} | {e}")
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        logger.error(f"shopify admin: upload failed | shop={shop} | {type(e).__name__}: {e}", exc_info=True)
+        return jsonify({"error": "MiraQ couldn't save the document right now. Try again in a minute."}), 503
+    _refresh_routing(tenant)
+    return jsonify({"document": saved, "documents": uploads.list_uploads(tenant),
+                    "usage": uploads.usage(tenant)}), 200
+
+
+@shopify_admin_bp.route("/shopify/admin/documents/delete", methods=["POST"])
+def admin_documents_delete():
+    from store_docs import uploads
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _docs_tenant(shop)
+    if err:
+        return err
+    body = request.get_json(silent=True)
+    upload_id = body.get("id") if isinstance(body, dict) else None
+    if not isinstance(upload_id, str) or not upload_id:
+        return jsonify({"error": "malformed payload"}), 400
+    try:
+        if uploads.delete_upload(tenant, upload_id):
+            _refresh_routing(tenant)
+        return jsonify({"documents": uploads.list_uploads(tenant), "usage": uploads.usage(tenant)}), 200
+    except Exception as e:
+        logger.error(f"shopify admin: delete failed | shop={shop} | {type(e).__name__}: {e}")
+        return jsonify({"error": "MiraQ couldn't delete the document right now. Try again in a minute."}), 503

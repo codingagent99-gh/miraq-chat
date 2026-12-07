@@ -12,6 +12,8 @@ import SetupBanner from "./sections/SetupBanner";
 import WidgetSection from "./sections/WidgetSection";
 import ConversationsSection from "./sections/ConversationsSection";
 import InstagramSection from "./sections/InstagramSection";
+import StoreInfoSection from "./sections/StoreInfoSection";
+import DocumentsSection from "./sections/DocumentsSection";
 import HelpSection from "./sections/HelpSection";
 
 /** Wait before asking again while the backend answers 202 (installing). */
@@ -185,6 +187,8 @@ export default function App() {
           onRefresh={refresh}
         />
       )}
+      {status.store_docs.available && <StoreInfoSection />}
+      {status.store_docs.available && <DocumentsSection />}
       <ConversationsSection />
       <HelpSection support={status.support} />
     </s-page>
