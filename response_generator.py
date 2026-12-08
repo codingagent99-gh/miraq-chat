@@ -1042,6 +1042,11 @@ def format_order_detail(order: dict) -> str:
     }
     status_emoji = STATUS_EMOJI.get(order.get("status", "").lower(), "📦")
 
+    # WhatsApp / Instagram shoppers don't need the SKU next to each item; the
+    # website chat keeps it.
+    from identity import current_identity
+    show_sku = current_identity().source != "channel"
+
     msg = f"{status_emoji} **Order #{order_number}**\n\n"
     msg += f"**Status:** {status}\n"
     msg += f"**Date:** {_format_order_date(date_created)}\n"
@@ -1076,7 +1081,7 @@ def format_order_detail(order: dict) -> str:
             msg += f"  • {name}"
             if variation_text:
                 msg += f" ({variation_text})"
-            if sku:
+            if sku and show_sku:
                 msg += f" _(SKU: {sku})_"
             msg += f" × {qty} — {currency}{item_total}\n"
 

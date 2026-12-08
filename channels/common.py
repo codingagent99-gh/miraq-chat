@@ -397,7 +397,7 @@ def _order_lines(orders: list, symbol: str) -> str:
             lines.append(f"…and {len(items) - MAX_ORDER_ITEMS} more")
         place = _order_place(o.get("shipping"))
         if place:
-            lines.append(place)
+            lines.append(f"Ships to: {place}")
         count = o.get("item_count")
         count = len(items) if count is None else count
         try:
