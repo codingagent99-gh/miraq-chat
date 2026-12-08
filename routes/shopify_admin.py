@@ -50,13 +50,24 @@ create two tenants for one shop, so the install runs under a Postgres advisory
 lock per shop. A request that does not get the lock answers 202 "busy" and the
 page asks again a moment later.
 
-The custom-distribution apps use this same page (shopify_apps.is_embedded).
+The custom-distribution apps use this same route (shopify_apps.is_embedded).
 Their toml has the same application_url (<base>/shopify/app); the page tells
 the apps apart by the `aud` of the id_token Shopify puts on the URL, and fills
 in that app's client id for App Bridge.
 
+TWO BUILDS OF THE PAGE
+----------------------
+The public app gets shopify-admin/dist: one page, frozen while the app is in
+App Store review. The custom apps get shopify-admin-custom/dist when it is
+deployed: a multi-page app (Home, Channels, Knowledge, Conversations,
+Settings) whose pages are paths below the app URL, so for a custom app
+/shopify/app/<page> serves the same index.html, and its assets come from
+/shopify/custom-assets/. Without that build, custom apps get the public page
+as before. The public page has no paths below /shopify/app (404, as before).
+
 CONFIG (.env)
   SHOPIFY_ADMIN_DIST    built page (default: <backend>/shopify-admin/dist)
+                        (the custom apps' page is always <backend>/shopify-admin-custom/dist)
   MIRAQ_SUPPORT_EMAIL   } shown on the page when set
   MIRAQ_SUPPORT_URL     }
   MIRAQ_PRIVACY_URL     }
@@ -104,6 +115,9 @@ shopify_admin_bp = Blueprint("shopify_admin", __name__)
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADMIN_DIST = os.getenv("SHOPIFY_ADMIN_DIST", os.path.join(_BACKEND_DIR, "shopify-admin", "dist"))
 _ASSETS_DIR = "app-assets"  # must match build.assetsDir in shopify-admin/vite.config.ts
+ADMIN_CUSTOM_DIST = os.path.join(_BACKEND_DIR, "shopify-admin-custom", "dist")
+# must match build.assetsDir in shopify-admin-custom/vite.config.ts
+_CUSTOM_ASSETS_DIR = "custom-assets"
 
 _SUPPORT = {
     "email": os.getenv("MIRAQ_SUPPORT_EMAIL", "").strip(),
@@ -120,13 +134,23 @@ _SHOP_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9\-]*\.myshopify\.com$")
 # ── the page ─────────────────────────────────────────────────────────────────
 
 @shopify_admin_bp.route("/shopify/app", methods=["GET"])
-def admin_page():
+@shopify_admin_bp.route("/shopify/app/<path:subpath>", methods=["GET"])
+def admin_page(subpath=None):
     """
     The built index.html, with the opening app's client id filled in for App
     Bridge (<meta name="shopify-api-key">) and a CSP that lets only this
     store's admin frame it — required for embedded apps.
+
+    Custom apps get the custom build (see TWO BUILDS OF THE PAGE), including
+    for paths below /shopify/app; the public app gets the public build.
     """
-    index_path = os.path.join(ADMIN_DIST, "index.html")
+    app = _page_app()
+    custom_index = os.path.join(ADMIN_CUSTOM_DIST, "index.html")
+    use_custom = app.custom and os.path.isfile(custom_index)
+    if subpath is not None and not use_custom:
+        abort(404)
+
+    index_path = custom_index if use_custom else os.path.join(ADMIN_DIST, "index.html")
     try:
         with open(index_path, encoding="utf-8") as f:
             page = f.read()
@@ -134,7 +158,10 @@ def admin_page():
         logger.error(f"shopify admin: page not built — {index_path} is missing")
         return jsonify({"error": "admin page is not deployed"}), 503
 
-    client_id = _page_client_id()
+    if use_custom:
+        page = _point_custom_assets(page, subpath)
+
+    client_id = app.client_id
     if not client_id:
         logger.error("shopify admin: SHOPIFY_CLIENT_ID is not set")
         return jsonify({"error": "app not configured"}), 500
@@ -155,9 +182,22 @@ def admin_page():
     return resp
 
 
-def _page_client_id() -> str:
+def _point_custom_assets(page: str, subpath) -> str:
     """
-    Which app's client id App Bridge needs. All apps share this URL, so it
+    The custom build links its assets as "./custom-assets/…", which only
+    resolves to /shopify/custom-assets/ from /shopify/app itself. From
+    /shopify/app/<a>/<b> it needs one "../" per path segment. Relative, so any
+    reverse-proxy prefix in front of /shopify stays in place.
+    """
+    depth = subpath.count("/") + 1 if subpath else 0
+    prefix = "../" * depth if depth else "./"
+    return page.replace(f"./{_CUSTOM_ASSETS_DIR}/", f"{prefix}{_CUSTOM_ASSETS_DIR}/")
+
+
+def _page_app():
+    """
+    Which app opened the page — its client id is what App Bridge needs, and
+    whether it is a custom app picks the build. All apps share this URL, so it
     comes from the id_token Shopify adds when it opens the page (its `aud` is
     the app's client id; verify_session_token checks the signature with that
     app's secret). If the token is missing or stale (a reload after a minute),
@@ -169,19 +209,30 @@ def _page_client_id() -> str:
     if id_token:
         try:
             _shop, app = verify_session_token(id_token)
-            return app.client_id
+            return app
         except SessionTokenError as e:
             logger.info(f"shopify admin: page id_token not usable, using the store's app | {e}")
     shop = (request.args.get("shop") or "").strip().lower()
     if _SHOP_RE.match(shop):
-        return app_for_shop(shop).client_id
-    return public_app().client_id
+        return app_for_shop(shop)
+    return public_app()
 
 
 @shopify_admin_bp.route(f"/shopify/{_ASSETS_DIR}/<path:filename>", methods=["GET"])
 def admin_assets(filename):
     """JS/CSS of the page. File names carry a content hash, so cache them for good."""
     directory = os.path.join(ADMIN_DIST, _ASSETS_DIR)
+    if not os.path.isdir(directory):
+        abort(404)
+    resp = send_from_directory(directory, filename, max_age=31536000)
+    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return resp
+
+
+@shopify_admin_bp.route(f"/shopify/{_CUSTOM_ASSETS_DIR}/<path:filename>", methods=["GET"])
+def admin_custom_assets(filename):
+    """JS/CSS of the custom apps' page; same caching as admin_assets."""
+    directory = os.path.join(ADMIN_CUSTOM_DIST, _CUSTOM_ASSETS_DIR)
     if not os.path.isdir(directory):
         abort(404)
     resp = send_from_directory(directory, filename, max_age=31536000)
