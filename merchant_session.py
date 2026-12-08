@@ -16,7 +16,13 @@ and both then hand the browser a signed token for that shop:
     <timestamp>.<hmac(secret, "<purpose>:<timestamp>:<shop>")>
 
 signed with the secret of the app the store installed through, the same key
-and shape as the install `state` in routes/shopify_oauth.py. The purpose
+and shape as the install `state` in routes/shopify_oauth.py.
+
+WordPress stores use the same tokens for the Instagram connect flow, with
+"wp:<license_id>" in place of the shop. They have no Shopify app secret, so
+theirs are signed with META_APP_SECRET, which only this backend holds. The
+backend issues them only in answer to a request signed with the store's own
+site key (routes/webhook_routes.py, purpose "instagram-start"). The purpose
 string keeps tokens from one use (say an Instagram OAuth state) from being
 replayed as another (the page token), and vice versa. Stateless on purpose:
 no session store, nothing for a multi-worker deployment to lose.
@@ -25,6 +31,7 @@ no session store, nothing for a multi-worker deployment to lose.
 import base64
 import hashlib
 import hmac
+import os
 import time
 
 from shopify_apps import app_for_shop
@@ -39,8 +46,18 @@ _MAX_AGE = {
 }
 
 
+# A WordPress store's key: "wp:<license_id>" (never a myshopify domain).
+WP_PREFIX = "wp:"
+
+
+def _secret_for(shop: str) -> str:
+    if shop.startswith(WP_PREFIX):
+        return os.getenv("META_APP_SECRET", "").strip()
+    return app_for_shop(shop).client_secret or ""
+
+
 def _sign(purpose: str, ts: str, shop: str) -> str:
-    secret = app_for_shop(shop).client_secret or ""
+    secret = _secret_for(shop)
     if not secret:
         raise RuntimeError("merchant_session: no app secret configured for this shop")
     digest = hmac.new(

@@ -30,6 +30,18 @@ POST /webhooks/woocommerce/<license_id>/docs-delete
     keeps no copy; the parsed text lives in the store's own database.
     Signed with purposes "docs-list", "docs-upload" and "docs-delete".
 
+GET  /webhooks/woocommerce/<license_id>/instagram
+POST /webhooks/woocommerce/<license_id>/instagram-start
+POST /webhooks/woocommerce/<license_id>/instagram-settings
+POST /webhooks/woocommerce/<license_id>/instagram-disconnect
+    The plugin's Instagram tab (routes/instagram_connect.py, WORDPRESS
+    STORES): the store's connection status; a link that starts the Facebook
+    Login connect flow in a new tab, {"connect_url"}; the switches, body any of
+    {"ai_replies", "text_only"} as booleans; and disconnecting (the Page is
+    unsubscribed first). Each answers with the status. Signed with purposes
+    "instagram-status", "instagram-start", "instagram-settings" and
+    "instagram-disconnect".
+
 Catalog push (the reference's /catalog-push) is deliberately NOT here — per
 the conversion plan's D2 it is adopted only if a tenant's host WAFs
 backend-initiated WooCommerce calls; the catalog-version probe covers
@@ -259,3 +271,56 @@ def woocommerce_docs_delete(license_id):
         _refresh_routing(tenant_row)
     # Already gone counts as done: the plugin's list just refreshes.
     return jsonify({"status": "ok" if found else "not found", "usage": usage}), 200
+
+
+# ── Instagram (the plugin's Instagram tab) ───────────────────────────────────
+
+_IG_UNAVAILABLE = "Instagram isn't available for your store yet. Contact MiraQ support to turn it on."
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/instagram", methods=["GET"])
+def woocommerce_instagram_status(license_id):
+    tenant_row, err = _store_call(license_id, "instagram-status", "InstagramStatus")
+    if err:
+        return err
+    from routes import instagram_connect
+    return jsonify(instagram_connect.wp_status(tenant_row)), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/instagram-start", methods=["POST"])
+def woocommerce_instagram_start(license_id):
+    tenant_row, err = _store_call(license_id, "instagram-start", "InstagramStart")
+    if err:
+        return err
+    from routes import instagram_connect
+    if not instagram_connect.wp_status(tenant_row).get("available"):
+        return jsonify({"error": _IG_UNAVAILABLE}), 404
+    logger.info(f"InstagramStart: connect link issued | tenant={license_id}")
+    return jsonify({"connect_url": instagram_connect.wp_connect_url(tenant_row)}), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/instagram-settings", methods=["POST"])
+def woocommerce_instagram_settings(license_id):
+    tenant_row, err = _store_call(license_id, "instagram-settings", "InstagramSettings")
+    if err:
+        return err
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "malformed payload"}), 400
+    from routes import instagram_connect
+    if not instagram_connect.update_settings(tenant_row, payload):
+        return jsonify({"error": "Instagram isn't connected."}), 404
+    status = instagram_connect.wp_status(tenant_row)
+    logger.info(f"InstagramSettings: saved | tenant={license_id} settings={status.get('settings')}")
+    return jsonify(status), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/instagram-disconnect", methods=["POST"])
+def woocommerce_instagram_disconnect(license_id):
+    tenant_row, err = _store_call(license_id, "instagram-disconnect", "InstagramDisconnect")
+    if err:
+        return err
+    from routes import instagram_connect
+    removed = instagram_connect.disconnect_store(tenant_row)  # unsubscribes the Page first
+    logger.info(f"InstagramDisconnect: removed {removed} connection(s) | tenant={license_id}")
+    return jsonify(instagram_connect.wp_status(tenant_row)), 200

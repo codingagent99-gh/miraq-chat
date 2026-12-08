@@ -21,6 +21,8 @@ leave:
      rotated if it leaks (the db_name is derived from it).
 
 Lifecycle after this call:
+  Instagram disconnected        ← Page unsubscribed first, so Meta stops
+                                  sending its DMs (best effort)
   tenants.status = "archived"   ← row is kept for audit; db_name preserved
   loader evicted from TenantRegistry
   engine disposed from DBEngineRegistry
@@ -44,6 +46,19 @@ import site_key
 logger = get_logger("miraq_chat")
 
 deactivation_bp = Blueprint("deactivation", __name__)
+
+def _disconnect_instagram(tenant) -> None:
+    """Best effort, before teardown: unsubscribe the store's Instagram Page and
+    remove the connection, as Shopify's shop redact does. Never blocks teardown."""
+    try:
+        from routes.instagram_connect import disconnect_store
+        removed = disconnect_store(tenant)
+        if removed:
+            logger.info(f"deactivate-tenant: instagram disconnected | tenant_id={tenant.tenant_id} removed={removed}")
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"deactivate-tenant: instagram disconnect failed | tenant_id={tenant.tenant_id} | {e}")
+
 
 def _verify_store(tenant) -> bool:
     """The store proving it is the store: a request signed with its site key."""
@@ -115,6 +130,7 @@ def deactivate_tenant():
         logger.info(f"deactivate-tenant: already archived | license_id={license_id}")
         return jsonify({"success": True, "license_id": license_id, "status": "archived"}), 200
 
+    _disconnect_instagram(tenant)
     result = teardown_tenant(tenant, log_prefix="deactivate-tenant")
     if not result["success"]:
         return jsonify({"success": False, "error": result["error"]}), 500
@@ -145,6 +161,7 @@ def _deactivate_by_credentials(tenant_uuid_raw: str):
         logger.info(f"deactivate-tenant: already archived | tenant_id={tenant_uuid}")
         return jsonify({"success": True, "tenant_id": str(tenant_uuid), "status": "archived"}), 200
 
+    _disconnect_instagram(tenant)
     result = teardown_tenant(tenant, log_prefix="deactivate-tenant(creds)")
     if not result["success"]:
         return jsonify({"success": False, "error": result["error"]}), 500

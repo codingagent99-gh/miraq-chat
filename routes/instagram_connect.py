@@ -40,6 +40,17 @@ EMBEDDED ADMIN (public app)
      (POST /shopify/admin/instagram/choose). See attempt_view() and
      choose_for_attempt() below, and models/instagram_connect_attempt.py.
 
+WORDPRESS STORES
+  The same flow, opened from the plugin's Instagram tab (WooCommerce ->
+  MiraQ Shopper -> Instagram) instead of the Shopify app page. The store is
+  "wp:<license_id>" wherever the flow carries a shop (WP_PREFIX). The plugin
+  asks for a connect link with a request signed by its site key
+  (POST /webhooks/woocommerce/<license_id>/instagram-start, see
+  wp_connect_url()); the link opens /instagram/connect?license=&t= in a new
+  tab, and the result pages link back to the tab. Never an embedded attempt.
+  Status, switches and disconnect go through the plugin's other signed
+  routes (wp_status(), update_settings(), disconnect_store()).
+
 "Connect" means two things, in this order:
   1. Subscribe the Page to this Meta app (POST /{page-id}/subscribed_apps).
      Without it Meta never sends that account's DMs to the webhook at all.
@@ -121,6 +132,11 @@ _PICK_MAX_AGE = 10 * 60  # seconds a pick list stays valid
 _ATTEMPT_MAX_AGE = 10 * 60  # seconds an admin connect attempt stays open
 _ATTEMPT_RE = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 
+# A WordPress store, wherever this flow carries a shop: "wp:<license_id>".
+WP_PREFIX = merchant_session.WP_PREFIX
+# Where a WordPress store's result pages link back to (the plugin's tab).
+_WP_ADMIN_PAGE = "/wp-admin/admin.php?page=miraq-settings&tab=instagram"
+
 _STYLE = (
     "<style>body{font-family:system-ui,sans-serif;max-width:34rem;margin:4rem auto;"
     "padding:0 1rem;line-height:1.6;color:#1a1a1a}"
@@ -149,11 +165,40 @@ def is_offered(shop: str) -> bool:
     hides connecting; an account already connected keeps working (routing and
     replies don't look at this flag) - disconnect it first if that's the aim.
     """
+    if _is_wp(shop):
+        # Every WordPress store, with the same per-store opt-out.
+        tenant = _tenant_for(shop)
+        return tenant is not None and not _opted_out(tenant)
     if not (INSTAGRAM_PUBLIC_APP or app_for_shop(shop).custom):
         return False
     tenant = Tenant.query.filter_by(shopify_domain=shop).first()
+    return not _opted_out(tenant)
+
+
+def _opted_out(tenant) -> bool:
+    """tenants.features["instagram_connect"] = false hides connecting for this store."""
     flag = (tenant.features or {}).get("instagram_connect") if tenant is not None else None
-    return not (flag is False or str(flag).strip().lower() in ("false", "0", "off", "no"))
+    return flag is False or str(flag).strip().lower() in ("false", "0", "off", "no")
+
+
+def _is_wp(shop) -> bool:
+    return str(shop or "").startswith(WP_PREFIX)
+
+
+def wp_store(tenant) -> str:
+    """The flow's key for a WordPress store."""
+    return f"{WP_PREFIX}{tenant.license_id}"
+
+
+def _wp_admin_url(shop: str) -> str:
+    """The plugin's Instagram tab on the store's site, or "" when unknown."""
+    tenant = _tenant_for(shop)
+    if tenant is None:
+        return ""
+    base = str(tenant.wp_base_url or "").strip().rstrip("/")
+    if not base and tenant.site_domain:
+        base = f"https://{str(tenant.site_domain).strip().strip('/')}"
+    return f"{base}{_WP_ADMIN_PAGE}" if base else ""
 
 
 def _url(path: str) -> str:
@@ -169,8 +214,10 @@ def app_page_url(shop: str) -> str:
     """
     Where "Back to MiraQ" goes. Embedded app: its page inside the Shopify
     admin. Custom app: /installed, with a fresh owner token so the owner can
-    act again.
+    act again. WordPress: the plugin's Instagram tab.
     """
+    if _is_wp(shop):
+        return _wp_admin_url(shop)
     app = app_for_shop(shop)
     if is_embedded(app):
         return admin_app_url(shop, app)
@@ -187,6 +234,13 @@ def _page(title: str, body: str, status: int = 200):
 
 
 def _back(shop: str) -> str:
+    if _is_wp(shop):
+        # Opened in a new tab from the plugin's Instagram tab.
+        url = _wp_admin_url(shop)
+        text = "<p>You can close this tab and go back to MiraQ in your WordPress admin.</p>"
+        if not url:
+            return text
+        return text + f"<p><a class='btn secondary' href='{html.escape(url)}'>Back to MiraQ</a></p>"
     link = f"<a class='btn secondary' href='{html.escape(app_page_url(shop))}'>Back to MiraQ</a>"
     if is_embedded(app_for_shop(shop)):
         # Opened in a new tab from the embedded page, which refreshes itself
@@ -196,7 +250,11 @@ def _back(shop: str) -> str:
 
 
 def _tenant_for(shop: str):
-    tenant = Tenant.query.filter_by(shopify_domain=shop).first()
+    if _is_wp(shop):
+        license_id = shop[len(WP_PREFIX):]
+        tenant = Tenant.query.filter_by(license_id=license_id).first() if license_id else None
+    else:
+        tenant = Tenant.query.filter_by(shopify_domain=shop).first()
     if tenant is None or tenant.status == "archived":
         return None
     return tenant
@@ -235,18 +293,24 @@ def _graph(method: str, path: str, **params):
 
 
 def _owner_shop_from_request():
-    """(shop, None) if the request carries a valid owner token, else (None, error page)."""
-    shop = (request.values.get("shop") or "").strip().lower()
+    """(shop, None) if the request carries a valid owner token, else (None, error page).
+    A WordPress store sends ?license=<license_id> instead of ?shop=."""
+    license_id = (request.values.get("license") or "").strip()
+    shop = f"{WP_PREFIX}{license_id}" if license_id else (request.values.get("shop") or "").strip().lower()
     token = request.values.get("t") or ""
     if not shop or not merchant_session.verify(token, shop):
-        return None, _page(
-            "Session expired",
-            "<h1>Please open MiraQ again</h1>"
-            "<p>This page has expired. Open <strong>MiraQ</strong> from your Shopify admin "
-            "(<strong>Apps</strong>) and try again.</p>",
-            403,
-        )
+        return None, _page("Session expired", "<h1>Please open MiraQ again</h1>" + _reopen(shop), 403)
     return shop, None
+
+
+def _reopen(shop) -> str:
+    """How to start again, for the store's platform."""
+    if _is_wp(shop):
+        return ("<p>This page has expired. Open <strong>WooCommerce → MiraQ Shopper → "
+                "Instagram</strong> in your WordPress admin and click <strong>Connect "
+                "Instagram</strong> again.</p>")
+    return ("<p>This page has expired. Open <strong>MiraQ</strong> from your Shopify admin "
+            "(<strong>Apps</strong>) and try again.</p>")
 
 
 # ── connect attempts (embedded admin) ────────────────────────────────────────
@@ -382,6 +446,51 @@ def choose_for_attempt(shop: str, attempt: str, ig_id: str) -> dict:
     return {"status": status, "account": label}
 
 
+# ── WordPress stores (the plugin's signed routes) ───────────────────────────
+
+def wp_connect_url(tenant) -> str:
+    """
+    A link that starts the connect flow for this WordPress store, valid for
+    an hour like the Shopify app page's. Only call it for a request the store
+    signed with its site key (routes/webhook_routes.py).
+    """
+    token = merchant_session.issue(wp_store(tenant))
+    return _url("instagram/connect?" + urllib.parse.urlencode({"license": tenant.license_id, "t": token}))
+
+
+def wp_status(tenant) -> dict:
+    """
+    What the plugin's Instagram tab shows. Same fields as the Shopify admin's
+    Instagram status, without connect_url (the plugin asks for one when the
+    owner clicks Connect). Never includes tokens.
+    """
+    if (tenant is None or tenant.status == "archived" or not is_configured()
+            or not is_offered(wp_store(tenant))):
+        return {"available": False}
+    row = _current(tenant)
+    if row is None or not row.is_active:
+        return {"available": True, "connected": False, "account": None}
+    return {
+        "available": True,
+        "connected": True,
+        "account": row.display_name or row.external_account_id,
+        "page_name": row.page_name,
+        "connected_by": row.connected_by,
+        "needs_reconnect": row.needs_reconnect,
+        "settings": row.get_settings(),
+    }
+
+
+def update_settings(tenant, changes: dict) -> bool:
+    """Save the Instagram switches ({ai_replies, text_only}). False if not connected."""
+    row = _current(tenant)
+    if row is None:
+        return False
+    row.update_settings(changes or {})
+    db.session.commit()
+    return True
+
+
 # ── the section shown on /installed ──────────────────────────────────────────
 
 def instagram_section_html(shop: str) -> str:
@@ -441,7 +550,8 @@ def instagram_connect():
     # here (EMBEDDED ADMIN above). Custom apps never send an attempt.
     if not is_offered(shop):
         return _page("Not found", "<h1>Page not found</h1>", 404)
-    attempt = attempt_param(request.args.get("attempt")) if is_embedded(app_for_shop(shop)) else ""
+    attempt = (attempt_param(request.args.get("attempt"))
+               if not _is_wp(shop) and is_embedded(app_for_shop(shop)) else "")
     if attempt:
         _start_attempt(shop, attempt)
     if not is_configured():
@@ -479,11 +589,23 @@ def instagram_connect():
 @instagram_connect_bp.route("/instagram/callback", methods=["GET"])
 def instagram_callback():
     token, _, rest = (request.args.get("state") or "").partition(":")
-    shop, _, attempt = rest.partition(":")
-    shop = shop.strip().lower()
-    attempt = attempt_param(attempt)
+    if rest.startswith(WP_PREFIX):
+        # "wp:<license_id>": a WordPress store, never with an attempt.
+        shop, attempt = rest.strip(), ""
+    else:
+        shop, _, attempt = rest.partition(":")
+        shop = shop.strip().lower()
+        attempt = attempt_param(attempt)
     if not shop or not merchant_session.verify(token, shop, merchant_session.IG_STATE):
         logger.warning(f"instagram callback: state invalid or expired | shop={shop!r}")
+        if _is_wp(shop):
+            return _page(
+                "Session expired",
+                "<h1>That took too long</h1><p>Open <strong>WooCommerce → MiraQ Shopper → "
+                "Instagram</strong> in your WordPress admin and click <strong>Connect "
+                "Instagram</strong> again.</p>",
+                400,
+            )
         return _page(
             "Session expired",
             "<h1>That took too long</h1><p>Open <strong>MiraQ</strong> from your Shopify "
