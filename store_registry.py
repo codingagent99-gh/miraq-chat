@@ -108,10 +108,15 @@ _OPTIONAL_TENANT_PATHS = {"/health", "/status"}
 # no licence header; each route authenticates with a signed owner token or
 # Facebook Login state carrying the shop (merchant_session.py) and touches
 # only control-plane rows (tenants, channel_connections).
+# /shopify/app/ and /shopify/custom-assets/ are the custom apps' admin page
+# (routes/shopify_admin.py, TWO BUILDS OF THE PAGE): its inner pages
+# (/shopify/app/channels…) and its assets. Static, like "/shopify/app" and
+# /shopify/app-assets/ for the public page.
 _EXEMPT_PREFIXES = ("/static/", "/admin/translation/", "/admin/shopify-apps",
                     "/shopify/install/", "/shopify/auth/callback/",
                     "/dev/shopify/", "/instagram/",
-                    "/shopify/app-assets/", "/shopify/admin/")
+                    "/shopify/app-assets/", "/shopify/admin/",
+                    "/shopify/app/", "/shopify/custom-assets/")
 
 _tenant_registry = None
 _engine_registry = None
