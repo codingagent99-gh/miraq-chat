@@ -20,7 +20,7 @@ export type InstagramStatus =
       available: true;
       connected: false;
       account: null;
-      /** Facebook Login can't run in the admin iframe — opened in a pop-up,
+      /** The Instagram login can't run in the admin iframe — opened in a pop-up,
        *  with &attempt=<id> added; the outcome is read back from
        *  GET /shopify/admin/instagram/attempt. */
       connect_url: string;
@@ -30,11 +30,12 @@ export type InstagramStatus =
       connected: true;
       /** "@handle" */
       account: string;
-      /** The Facebook Page linked to the account. */
+      /** The Facebook Page linked to the account (Facebook Login only; null
+       *  for accounts connected with Instagram Login). */
       page_name: string | null;
-      /** The Facebook user who connected it. */
+      /** Who connected it: the Facebook user, or the Instagram account's name. */
       connected_by: string | null;
-      /** No saved token, or Meta rejected it: replies can't be sent. */
+      /** No saved token, Meta rejected it, or it expired: replies can't be sent. */
       needs_reconnect: boolean;
       settings: InstagramSettings;
       connect_url: string;

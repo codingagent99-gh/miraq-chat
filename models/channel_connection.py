@@ -14,9 +14,14 @@ customer messaged, never by anything the caller asserts about a tenant.
     whatsapp              value.metadata.phone_number_id from the webhook
     instagram             entry[].id — the IG professional account messaged
 
-Instagram rows also keep the Page access token MiraQ received when the
-merchant connected (encrypted with tenant_crypto, as
-shopify_apps.client_secret_encrypted is). The webhook service fetches it per
+Instagram rows also keep the access token MiraQ received when the merchant
+connected (encrypted with tenant_crypto, as shopify_apps.client_secret_encrypted
+is). login_type says which kind:
+    "facebook"   (or NULL, rows from before Instagram Login) a Page token from
+                 Facebook Login; doesn't expire; send via graph.facebook.com.
+    "instagram"  an Instagram user token from Instagram Login; expires
+                 (token_expires_at, 60 days) and is refreshed daily by
+                 refresh_scheduler.py; send via graph.instagram.com; no Page. The webhook service fetches it per
 account (GET /channel-connections/token) to send replies, so each store
 replies from its own account. token_status turns "invalid" when Meta rejects
 the token; the admin then asks the merchant to reconnect.
@@ -72,14 +77,17 @@ class ChannelConnection(db.Model):
     # "@wgctiles". Never used for lookup.
     display_name = db.Column(db.String(255), nullable=True)
 
-    # Instagram: the Facebook Page linked to the account, who connected it, and
-    # the Page token (ciphertext — use the access_token property).
+    # Instagram: the Facebook Page linked to the account (Facebook Login only),
+    # who connected it, and the token (ciphertext — use the access_token
+    # property). login_type / token_expires_at: see the module docstring.
     page_id                = db.Column(db.String(64),  nullable=True)
     page_name              = db.Column(db.String(255), nullable=True)
     connected_by           = db.Column(db.String(255), nullable=True)
     access_token_encrypted = db.Column(db.Text,        nullable=True)
     token_status           = db.Column(db.String(20),  nullable=True)   # "ok" | "invalid"
     token_updated_at       = db.Column(db.DateTime(timezone=True), nullable=True)
+    login_type             = db.Column(db.String(20),  nullable=True)   # "facebook" | "instagram"
+    token_expires_at       = db.Column(db.DateTime(timezone=True), nullable=True)
 
     settings = db.Column(db.JSON, nullable=True)
 
@@ -90,11 +98,25 @@ class ChannelConnection(db.Model):
     def is_active(self) -> bool:
         return self.status == "active"
 
-    # ── Page token ──
+    # ── Token ──
+
+    @property
+    def is_instagram_login(self) -> bool:
+        """Connected with Instagram Login (an expiring Instagram user token, no Page)."""
+        return self.login_type == "instagram"
+
+    @property
+    def token_expired(self) -> bool:
+        expires = self.token_expires_at
+        if expires is None:
+            return False
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        return expires <= _now()
 
     @property
     def access_token(self):
-        """The decrypted Page token, or None (none saved, or it can't be decrypted)."""
+        """The decrypted token, or None (none saved, or it can't be decrypted)."""
         if not self.access_token_encrypted:
             return None
         from tenant_crypto import decrypt_secret
@@ -111,9 +133,9 @@ class ChannelConnection(db.Model):
 
     @property
     def needs_reconnect(self) -> bool:
-        """Instagram can't reply: no token saved, or Meta rejected it."""
+        """Instagram can't reply: no token saved, Meta rejected it, or it expired."""
         return self.channel == "instagram" and (
-            not self.access_token_encrypted or self.token_status == "invalid"
+            not self.access_token_encrypted or self.token_status == "invalid" or self.token_expired
         )
 
     # ── Settings ──
@@ -139,6 +161,7 @@ class ChannelConnection(db.Model):
             "display_name": self.display_name,
             "page_id": self.page_id,
             "page_name": self.page_name,
+            "login_type": self.login_type or "facebook",
             "has_token": bool(self.access_token_encrypted),
             "token_status": self.token_status,
             "settings": self.get_settings(),
@@ -159,6 +182,8 @@ _ADDED_COLUMNS = (
     ("token_status", "VARCHAR(20)"),
     ("token_updated_at", "TIMESTAMP WITH TIME ZONE"),
     ("settings", "JSON"),
+    ("login_type", "VARCHAR(20)"),                          # Dec 2026: Instagram Login
+    ("token_expires_at", "TIMESTAMP WITH TIME ZONE"),
 )
 
 

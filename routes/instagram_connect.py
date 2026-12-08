@@ -10,25 +10,45 @@ POST /channel-connections writes:
 /chat/channel already routes on that row (routes/channel.py). Nothing about
 routing changes here.
 
-FLOW (Facebook Login; the IG account must be a professional account linked
-to a Facebook Page)
+TWO LOGINS
+  Instagram Login (Business Login for Instagram) is what "Connect Instagram"
+  uses. The merchant logs in to Instagram itself; no Facebook Page is needed.
+  MiraQ gets an Instagram user token (60 days, refreshed daily by
+  refresh_instagram_tokens() from refresh_scheduler.py) and talks to
+  graph.instagram.com. One login is one account, so there is no pick list.
+
+  Facebook Login is kept, but no button leads to it: /instagram/connect
+  ?via=facebook. The IG account must be a professional account linked to a
+  Facebook Page; MiraQ gets a Page token (doesn't expire) and talks to
+  graph.facebook.com. Rows it made keep working either way.
+
+  Both come back to the same /instagram/callback. The `state` is signed for
+  a different purpose per login (merchant_session.IG_LOGIN_STATE or
+  IG_STATE), so the callback knows which one it is finishing and the choice
+  can't be changed by editing the URL. Each row records its login_type; the
+  webhook service reads it from GET /channel-connections/token to pick the
+  host to send replies through.
+
+FLOW
 
   /installed?shop=&t=           App page. Shows "Connect Instagram" once the
                                 browser has proven it is the store owner
                                 (merchant_session.py).
   GET  /instagram/connect       Checks that proof, sends the owner to the
-                                Facebook Login dialog. `state` carries the shop,
-                                signed.
-  GET  /instagram/callback      Code -> user token -> the owner's Pages and
-                                their linked IG accounts. One account: connect
-                                it. Several: show a pick list.
-  POST /instagram/choose        The pick list's submit.
+                                Instagram login (or Facebook Login with
+                                ?via=facebook). `state` carries the shop, signed.
+  GET  /instagram/callback      Instagram Login: code -> Instagram token -> the
+                                account (/me); connect it.
+                                Facebook Login: code -> user token -> the owner's
+                                Pages and their linked IG accounts. One account:
+                                connect it. Several: show a pick list.
+  POST /instagram/choose        The pick list's submit (Facebook Login only).
   POST /instagram/disconnect    Removes the store's Instagram connection.
 
 EMBEDDED ADMIN (public app)
   The pages above are for the custom-distribution apps, which are not
   embedded. Shopify rejects an embedded app that sends merchants to a
-  standalone version of itself, so for the public app only the Facebook step
+  standalone version of itself, so for the public app only the login step
   leaves the admin:
 
   1. The admin page opens /instagram/connect?...&attempt=<id> in a pop-up.
@@ -52,16 +72,22 @@ WORDPRESS STORES
   routes (wp_status(), update_settings(), disconnect_store()).
 
 "Connect" means two things, in this order:
-  1. Subscribe the Page to this Meta app (POST /{page-id}/subscribed_apps).
+  1. Subscribe the account to this Meta app. Instagram Login:
+     POST graph.instagram.com/me/subscribed_apps with the Instagram token.
+     Facebook Login: POST /{page-id}/subscribed_apps with the Page token.
      Without it Meta never sends that account's DMs to the webhook at all.
-  2. Save the channel_connections row, with the Page token (encrypted).
+  2. Save the channel_connections row, with the token (encrypted).
 
-PAGE TOKEN
-  The login code gives a short-lived user token; it is exchanged for a
-  long-lived one first, so the Page tokens read with it don't expire. The
-  webhook service fetches the saved token per account to send replies
+TOKENS
+  Instagram Login: the code gives a short-lived Instagram token, exchanged
+  for a long-lived one (60 days). refresh_instagram_tokens() renews each one
+  once it is a day old; one that can't be renewed is marked invalid and the
+  admin asks the merchant to connect again.
+  Facebook Login: the code gives a short-lived user token, exchanged for a
+  long-lived one first, so the Page tokens read with it don't expire.
+  The webhook service fetches the saved token per account to send replies
   (GET /channel-connections/token). Disconnecting, replacing the account and
-  shop redact unsubscribe the Page with its token (unsubscribe(), best
+  shop redact unsubscribe the account with its token (unsubscribe(), best
   effort) before the row is deleted, so Meta stops sending its messages.
 
 ONE ACCOUNT PER STORE
@@ -70,17 +96,24 @@ ONE ACCOUNT PER STORE
   as POST /channel-connections: moving it is a deliberate disconnect first.
 
 CONFIG (.env)
-  META_APP_ID, META_APP_SECRET    required; the section is hidden without them
-  META_GRAPH_VERSION              default v23.0
-  META_LOGIN_SCOPES               default below; must be approved in App Review
-                                  for accounts without a role on the app
-  META_LOGIN_CONFIG_ID            optional; for a Facebook Login for Business
-                                  configuration, sent instead of scope
-  META_PAGE_SUBSCRIBED_FIELDS     default messages,messaging_postbacks
+  INSTAGRAM_APP_ID,               required; the section is hidden without them.
+  INSTAGRAM_APP_SECRET            The Instagram app ID and secret (App Dashboard
+                                  -> Instagram -> API setup with Instagram login),
+                                  not META_APP_ID / META_APP_SECRET.
+  META_APP_ID, META_APP_SECRET    Facebook Login (?via=facebook) and unsubscribing
+                                  rows it made
+  META_GRAPH_VERSION              default v23.0 (both hosts)
+  META_LOGIN_SCOPES               Facebook Login only; default below
+  META_LOGIN_CONFIG_ID            Facebook Login only; optional, for a Facebook
+                                  Login for Business configuration
+  META_PAGE_SUBSCRIBED_FIELDS     default messages,messaging_postbacks (both logins)
   SHOPIFY_APP_BASE_URL            already set for the Shopify install flow
 
 Meta app dashboard: add <SHOPIFY_APP_BASE_URL>/instagram/callback to
-Facebook Login -> Valid OAuth Redirect URIs.
+Instagram -> API setup with Instagram login -> Business login settings ->
+OAuth redirect URIs (and, for ?via=facebook, Facebook Login -> Valid OAuth
+Redirect URIs). Set up the `messages` webhook under API setup with Instagram
+login too.
 """
 
 import hashlib
@@ -91,7 +124,7 @@ import os
 import re
 import time
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import requests as http_requests
 from cryptography.fernet import InvalidToken
@@ -107,6 +140,11 @@ logger = get_logger("miraq_chat")
 
 instagram_connect_bp = Blueprint("instagram_connect", __name__)
 
+INSTAGRAM_APP_ID = os.getenv("INSTAGRAM_APP_ID", "").strip()
+INSTAGRAM_APP_SECRET = os.getenv("INSTAGRAM_APP_SECRET", "").strip()
+# The two permissions Instagram Login asks for. Accounts without a role on the
+# Meta app need them approved at Advanced Access.
+INSTAGRAM_LOGIN_SCOPES = "instagram_business_basic,instagram_business_manage_messages"
 META_APP_ID = os.getenv("META_APP_ID", "").strip()
 META_APP_SECRET = os.getenv("META_APP_SECRET", "").strip()
 META_GRAPH_VERSION = os.getenv("META_GRAPH_VERSION", "v23.0").strip()
@@ -127,6 +165,10 @@ _BASE_URL = os.getenv("SHOPIFY_APP_BASE_URL", "").rstrip("/")
 # it. Set INSTAGRAM_PUBLIC_APP=1 in .env and restart to turn it on.
 INSTAGRAM_PUBLIC_APP = os.getenv("INSTAGRAM_PUBLIC_APP", "").strip().lower() in ("1", "true", "yes", "on")
 _GRAPH = "https://graph.facebook.com"
+_IG_GRAPH = "https://graph.instagram.com"
+_IG_AUTHORIZE = "https://www.instagram.com/oauth/authorize"
+_IG_CODE_EXCHANGE = "https://api.instagram.com/oauth/access_token"
+_IG_REFRESH_AFTER = 24 * 60 * 60  # Meta refreshes a token only once it is a day old
 _CHANNEL = "instagram"
 _PICK_MAX_AGE = 10 * 60  # seconds a pick list stays valid
 _ATTEMPT_MAX_AGE = 10 * 60  # seconds an admin connect attempt stays open
@@ -150,6 +192,12 @@ _STYLE = (
 # ── helpers ──────────────────────────────────────────────────────────────────
 
 def is_configured() -> bool:
+    """Instagram Login is set up: "Connect Instagram" can be offered."""
+    return bool(INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET)
+
+
+def _fb_configured() -> bool:
+    """Facebook Login is set up (?via=facebook, and unsubscribing its rows)."""
     return bool(META_APP_ID and META_APP_SECRET)
 
 
@@ -290,6 +338,41 @@ def _graph(method: str, path: str, **params):
         )
         return False, data
     return True, data
+
+
+def _ig_request(method: str, url: str, form=None, **params):
+    """Call an Instagram Login endpoint. Returns (ok, json). Never logs tokens."""
+    path = urllib.parse.urlparse(url).path
+    try:
+        resp = http_requests.request(method, url, params=params or None, data=form, timeout=20)
+        data = resp.json() if resp.content else {}
+    except Exception as e:
+        logger.error(f"instagram login: {method} {path} failed | {e}")
+        return False, {}
+    if not isinstance(data, dict):
+        data = {}
+    if resp.status_code >= 400 or "error" in data or "error_type" in data:
+        err = data.get("error") if isinstance(data.get("error"), dict) else data
+        logger.warning(
+            f"instagram login: {method} {path} -> HTTP {resp.status_code} | "
+            f"code={err.get('code')} type={err.get('type') or err.get('error_type')} "
+            f"msg={err.get('message') or err.get('error_message')!r}"
+        )
+        return False, data
+    return True, data
+
+
+def _ig_graph(method: str, path: str, **params):
+    """graph.instagram.com/<version>/<path>, for Instagram Login tokens."""
+    return _ig_request(method, f"{_IG_GRAPH}/{META_GRAPH_VERSION}/{path.lstrip('/')}", **params)
+
+
+def _first(data: dict) -> dict:
+    """Instagram Login answers some calls as {"data": [{...}]} and others flat."""
+    items = data.get("data") if isinstance(data, dict) else None
+    if isinstance(items, list):
+        return items[0] if items and isinstance(items[0], dict) else {}
+    return data if isinstance(data, dict) else {}
 
 
 def _owner_shop_from_request():
@@ -532,9 +615,9 @@ def instagram_section_html(shop: str) -> str:
         "<h2>Instagram</h2>"
         "<p>Let MiraQ answer customers who message your store on Instagram.</p>"
         "<p>You'll need an Instagram <strong>Business</strong> or <strong>Creator</strong> "
-        "account linked to a Facebook Page you manage, with <strong>Allow access to "
-        "messages</strong> switched on in Instagram (Settings → Messages and story replies → "
-        "Message controls → Connected tools).</p>"
+        "account, with <strong>Allow access to messages</strong> switched on in Instagram "
+        "(Settings → Messages and story replies → Message controls → Connected tools). "
+        "You'll log in with Instagram.</p>"
         f"<p><a class='btn' href='{html.escape(connect)}'>Connect Instagram</a></p>"
     )
 
@@ -554,18 +637,36 @@ def instagram_connect():
                if not _is_wp(shop) and is_embedded(app_for_shop(shop)) else "")
     if attempt:
         _start_attempt(shop, attempt)
-    if not is_configured():
-        logger.error("instagram connect: META_APP_ID / META_APP_SECRET not set")
+    # Facebook Login only when asked for; no button links here.
+    via_facebook = (request.args.get("via") or "").strip().lower() == "facebook"
+    if not (_fb_configured() if via_facebook else is_configured()):
+        logger.error("instagram connect: "
+                     + ("META_APP_ID / META_APP_SECRET" if via_facebook
+                        else "INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET") + " not set")
         return _outcome(shop, attempt, "error",
                         _page("Not available", "<h1>Instagram isn't available yet</h1>" + _back(shop), 503))
     if _tenant_for(shop) is None:
         return _outcome(shop, attempt, "error",
                         _page("Store not found", "<h1>Store not found</h1><p>Reinstall MiraQ and try again.</p>", 404))
 
-    # The attempt id rides after the shop; the signed part (token + shop) is unchanged.
-    state = f"{merchant_session.issue(shop, merchant_session.IG_STATE)}:{shop}"
+    # The attempt id rides after the shop; the signed part (token + shop) is
+    # unchanged. The token's purpose tells the callback which login this is.
+    purpose = merchant_session.IG_STATE if via_facebook else merchant_session.IG_LOGIN_STATE
+    state = f"{merchant_session.issue(shop, purpose)}:{shop}"
     if attempt:
         state += f":{attempt}"
+
+    if not via_facebook:
+        logger.info(f"instagram connect: redirecting to Instagram Login | shop={shop}")
+        return redirect(_IG_AUTHORIZE + "?" + urllib.parse.urlencode({
+            "client_id": INSTAGRAM_APP_ID,
+            "redirect_uri": _redirect_uri(),
+            "response_type": "code",
+            "scope": INSTAGRAM_LOGIN_SCOPES,
+            "state": state,
+            "enable_fb_login": "0",
+        }), code=302)
+
     params = {
         "client_id": META_APP_ID,
         "redirect_uri": _redirect_uri(),
@@ -596,7 +697,9 @@ def instagram_callback():
         shop, _, attempt = rest.partition(":")
         shop = shop.strip().lower()
         attempt = attempt_param(attempt)
-    if not shop or not merchant_session.verify(token, shop, merchant_session.IG_STATE):
+    # Which login this is finishing: the purpose the state was signed for.
+    instagram_login = bool(shop) and merchant_session.verify(token, shop, merchant_session.IG_LOGIN_STATE)
+    if not shop or not (instagram_login or merchant_session.verify(token, shop, merchant_session.IG_STATE)):
         logger.warning(f"instagram callback: state invalid or expired | shop={shop!r}")
         if _is_wp(shop):
             return _page(
@@ -626,13 +729,17 @@ def instagram_callback():
         return _outcome(shop, attempt, "cancelled", _page(
             "Instagram not connected",
             "<h1>Instagram wasn't connected</h1>"
-            "<p>The Facebook login was cancelled. You can try again any time.</p>" + _back(shop),
+            f"<p>The {'Instagram' if instagram_login else 'Facebook'} login was cancelled. "
+            "You can try again any time.</p>" + _back(shop),
         ))
 
     code = (request.args.get("code") or "").strip()
     if not code:
         return _outcome(shop, attempt, "error",
                         _page("Instagram not connected", "<h1>Something went wrong</h1>" + _back(shop), 400))
+
+    if instagram_login:
+        return _instagram_login_callback(tenant, shop, attempt, code)
 
     ok, data = _graph("GET", "oauth/access_token",
                       client_id=META_APP_ID, client_secret=META_APP_SECRET,
@@ -718,6 +825,56 @@ def instagram_callback():
     )
 
 
+def _instagram_login_callback(tenant, shop: str, attempt: str, code: str):
+    """
+    Finish an Instagram Login: code -> short-lived token -> long-lived token
+    (60 days) -> the account -> _connect(). One login is one account.
+    """
+    code = code.split("#", 1)[0]  # Instagram appends "#_"; it isn't part of the code
+
+    def failed(heading: str):
+        return _outcome(shop, attempt, "error", _page(
+            "Instagram not connected", f"<h1>{heading}</h1><p>Please try again.</p>" + _back(shop), 502))
+
+    ok, data = _ig_request("POST", _IG_CODE_EXCHANGE, form={
+        "client_id": INSTAGRAM_APP_ID,
+        "client_secret": INSTAGRAM_APP_SECRET,
+        "grant_type": "authorization_code",
+        "redirect_uri": _redirect_uri(),
+        "code": code,
+    })
+    short_token = _first(data).get("access_token") if ok else None
+    if not short_token:
+        return failed("Instagram login failed")
+
+    ok, data = _ig_request("GET", f"{_IG_GRAPH}/access_token", grant_type="ig_exchange_token",
+                           client_secret=INSTAGRAM_APP_SECRET, access_token=short_token)
+    token = data.get("access_token") if ok else None
+    if not token:
+        return failed("Instagram login failed")
+
+    # user_id is the professional account's ID, the one webhooks carry as
+    # entry[].id (not "id", which is app-scoped).
+    ok, me = _ig_graph("GET", "me", fields="user_id,username,name", access_token=token)
+    me = _first(me) if ok else {}
+    ig_id = str(me.get("user_id") or "").strip()
+    if not ig_id:
+        return failed("Couldn't read your Instagram account")
+    logger.info(f"instagram callback: Instagram Login account | shop={shop} ig={ig_id} "
+                f"username={me.get('username')!r}")
+
+    account = {
+        "login_type": "instagram",
+        "ig_id": ig_id,
+        "username": me.get("username") or "",
+        "token": token,
+        "expires_in": data.get("expires_in"),
+        "connected_by": me.get("name") or "",
+    }
+    status, label = _connect(tenant, shop, account)
+    return _outcome(shop, attempt, status, _render_connect(shop, status, label), label=label)
+
+
 # ── POST /instagram/choose ───────────────────────────────────────────────────
 
 @instagram_connect_bp.route("/instagram/choose", methods=["POST"])
@@ -767,17 +924,27 @@ def instagram_disconnect():
 
 def unsubscribe(row) -> None:
     """
-    Best effort: tell Meta to stop sending this Page's messages to our app,
-    using the Page token saved with the row. Rows without a token (added by
-    hand, or saved before tokens were kept) are skipped. Never raises.
+    Best effort: tell Meta to stop sending this account's messages to our app,
+    using the token saved with the row (the Instagram token, or the Page's).
+    Rows without a token (added by hand, or saved before tokens were kept) are
+    skipped. Never raises.
     """
-    if row.channel != _CHANNEL or not row.page_id or not is_configured():
+    if row.channel != _CHANNEL:
         return
     token = row.access_token
     if not token:
         return
-    ok, _ = _graph("DELETE", f"{row.page_id}/subscribed_apps", access_token=token)
-    logger.info(f"instagram: page {row.page_id} unsubscribed={ok} | ig={row.external_account_id}")
+    try:
+        if row.is_instagram_login:
+            ok, _ = _ig_graph("DELETE", "me/subscribed_apps", access_token=token)
+            logger.info(f"instagram: account unsubscribed={ok} | ig={row.external_account_id}")
+            return
+        if not row.page_id or not _fb_configured():
+            return
+        ok, _ = _graph("DELETE", f"{row.page_id}/subscribed_apps", access_token=token)
+        logger.info(f"instagram: page {row.page_id} unsubscribed={ok} | ig={row.external_account_id}")
+    except Exception as e:
+        logger.error(f"instagram: unsubscribe failed | ig={row.external_account_id} | {e}")
 
 
 def remove_connections(rows) -> int:
@@ -805,13 +972,18 @@ def _connect_and_render(tenant, shop: str, page: dict):
 
 def _connect(tenant, shop: str, page: dict):
     """
-    Subscribe the Page and save the routing row. Returns (status, label):
+    Subscribe the account and save the routing row. Returns (status, label):
     "connected", "taken" (the account belongs to another store) or "failed"
-    (Facebook refused the subscription). Renders nothing, so both the custom
+    (Meta refused the subscription). Renders nothing, so both the custom
     app pages and the embedded admin attempt use it.
+
+    `page` is one account: from Facebook Login {page_id, page_name,
+    page_token, ig_id, username, connected_by}, or from Instagram Login
+    {login_type: "instagram", ig_id, username, token, expires_in, connected_by}.
     """
     ig_id = page["ig_id"]
     label = _label(page)
+    instagram_login = page.get("login_type") == "instagram"
 
     # Same rule as POST /channel-connections: never take an account from
     # another store silently. A store that uninstalled MiraQ (archived) or no
@@ -832,10 +1004,16 @@ def _connect(tenant, shop: str, page: dict):
         existing.tenant_id = tenant.tenant_id
         existing.settings = None   # start from the defaults, not the old store's
 
-    # 1. Subscribe the Page, so Meta sends this account's DMs to the webhook.
-    ok, data = _graph("POST", f"{page['page_id']}/subscribed_apps",
-                      subscribed_fields=META_PAGE_SUBSCRIBED_FIELDS,
-                      access_token=page["page_token"])
+    # 1. Subscribe the account (Instagram Login) or its Page (Facebook Login),
+    #    so Meta sends this account's DMs to the webhook.
+    if instagram_login:
+        token = page["token"]
+        ok, data = _ig_graph("POST", "me/subscribed_apps",
+                             subscribed_fields=META_PAGE_SUBSCRIBED_FIELDS, access_token=token)
+    else:
+        token = page["page_token"]
+        ok, data = _graph("POST", f"{page['page_id']}/subscribed_apps",
+                          subscribed_fields=META_PAGE_SUBSCRIBED_FIELDS, access_token=token)
     if not ok or not data.get("success"):
         return "failed", label
 
@@ -853,10 +1031,12 @@ def _connect(tenant, shop: str, page: dict):
         db.session.add(row)
     row.status = "active"
     row.display_name = label
-    row.page_id = page["page_id"]
+    row.login_type = "instagram" if instagram_login else "facebook"
+    row.page_id = page.get("page_id") or None
     row.page_name = page.get("page_name") or None
     row.connected_by = page.get("connected_by") or None
-    row.set_access_token(page["page_token"])
+    row.set_access_token(token)
+    row.token_expires_at = _expires_at(page.get("expires_in")) if instagram_login else None
     db.session.commit()
 
     enabled = (tenant.features or {}).get("channels")
@@ -866,9 +1046,87 @@ def _connect(tenant, shop: str, page: dict):
 
     logger.info(
         f"instagram connect: ✅ connected | shop={shop} tenant={tenant.tenant_id} | "
-        f"ig={ig_id} ({label}) page={page['page_id']}"
+        f"ig={ig_id} ({label}) via={row.login_type} page={row.page_id or '-'}"
     )
     return "connected", label
+
+
+def _expires_at(expires_in):
+    """When a token that lives `expires_in` seconds expires; 60 days if Meta didn't say."""
+    try:
+        seconds = int(expires_in)
+    except (TypeError, ValueError):
+        seconds = 60 * 24 * 60 * 60
+    return datetime.now(timezone.utc) + timedelta(seconds=max(seconds, 0))
+
+
+# ── Instagram Login token refresh (refresh_scheduler.py) ─────────────────────
+
+def refresh_instagram_tokens() -> int:
+    """
+    Renew Instagram Login tokens once they are a day old, so they never reach
+    their 60 days. Meta refuses to refresh a token younger than 24 hours or
+    already expired. Run from the scheduler, inside an app context; every
+    worker runs it, so each row is claimed first and only one worker renews
+    it. A token Meta rejects (code 190) or that has expired is marked invalid:
+    the admin then asks the merchant to connect again. Other failures are
+    retried the next day. Returns the number of tokens renewed.
+    """
+    now = datetime.now(timezone.utc)
+    rows = (ChannelConnection.query
+            .filter(ChannelConnection.channel == _CHANNEL,
+                    ChannelConnection.login_type == "instagram",
+                    ChannelConnection.status == "active",
+                    ChannelConnection.token_status == "ok",
+                    ChannelConnection.access_token_encrypted.isnot(None),
+                    ChannelConnection.token_updated_at < now - timedelta(seconds=_IG_REFRESH_AFTER))
+            .all())
+    renewed = 0
+    for row in rows:
+        try:
+            renewed += _refresh_one(row, now)
+        except Exception as e:
+            db.session.rollback()
+            logger.error(f"instagram token: renewal failed | ig={row.external_account_id} | {e}")
+    return renewed
+
+
+def _refresh_one(row, now) -> int:
+    """refresh_instagram_tokens() for one row. Returns 1 if renewed, else 0."""
+    if row.token_expired:
+        row.token_status = "invalid"
+        db.session.commit()
+        logger.warning(f"instagram token: expired before it could be renewed | ig={row.external_account_id}")
+        return 0
+    # Claim the row: only the worker whose UPDATE matches the old
+    # timestamp renews it. A failed renewal waits for the next day.
+    claimed = (ChannelConnection.query
+               .filter(ChannelConnection.id == row.id,
+                       ChannelConnection.token_updated_at == row.token_updated_at)
+               .update({"token_updated_at": now}, synchronize_session=False))
+    db.session.commit()
+    if not claimed:
+        return 0
+    db.session.refresh(row)
+    token = row.access_token
+    if not token:
+        return 0
+    ok, data = _ig_request("GET", f"{_IG_GRAPH}/refresh_access_token",
+                           grant_type="ig_refresh_token", access_token=token)
+    new_token = data.get("access_token") if ok else None
+    if new_token:
+        row.set_access_token(new_token)
+        row.token_expires_at = _expires_at(data.get("expires_in"))
+        db.session.commit()
+        logger.info(f"instagram token: renewed | ig={row.external_account_id}")
+        return 1
+    err = data.get("error") if isinstance(data.get("error"), dict) else data
+    if str(err.get("code")) == "190":
+        row.token_status = "invalid"
+        db.session.commit()
+        logger.warning(f"instagram token: rejected by Meta, merchant must reconnect | "
+                       f"ig={row.external_account_id}")
+    return 0
 
 
 def _render_connect(shop: str, status: str, label: str):
@@ -884,8 +1142,8 @@ def _render_connect(shop: str, status: str, label: str):
         return _page(
             "Instagram not connected",
             f"<h1>Couldn't connect {html.escape(label)}</h1>"
-            "<p>Facebook didn't allow MiraQ to receive this account's messages. Try again, "
-            "and accept all the permissions Facebook asks for.</p>" + _back(shop),
+            "<p>Meta didn't allow MiraQ to receive this account's messages. Try again, "
+            "and accept all the permissions you're asked for.</p>" + _back(shop),
             502,
         )
     return _page(

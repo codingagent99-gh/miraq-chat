@@ -601,11 +601,14 @@ def _token_row():
 @channel_bp.route("/channel-connections/token", methods=["GET"])
 def connection_token():
     """
-    The Page token to reply from this account with.
-      200 {page_id, access_token, display_name}
+    The token to reply from this account with.
+      200 {login_type, page_id, access_token, display_name}
+          login_type "instagram": an Instagram Login token; send through
+          graph.instagram.com; page_id is null.
+          login_type "facebook": a Page token; send through graph.facebook.com.
       404 UNKNOWN_CHANNEL_ACCOUNT   not connected to any store
       403 STORE_INACTIVE            store uninstalled / inactive, or connection disabled
-      409 TOKEN_INVALID             Meta rejected the token; the merchant must reconnect
+      409 TOKEN_INVALID             Meta rejected the token, or it expired; the merchant must reconnect
       409 NO_TOKEN                  connected without a token (e.g. added by hand)
     """
     if not _authorized():
@@ -616,13 +619,15 @@ def connection_token():
     tenant = db.session.get(Tenant, row.tenant_id)
     if tenant is None or tenant.status not in _SERVABLE_STATUSES or not row.is_active:
         return _error(403, "STORE_INACTIVE", "The store for this account is not active.")
-    if row.token_status == "invalid":
-        return _error(409, "TOKEN_INVALID", "Meta rejected this account's token; the store must reconnect.")
+    if row.token_status == "invalid" or row.token_expired:
+        return _error(409, "TOKEN_INVALID", "Meta rejected this account's token, or it expired; the store must reconnect.")
     token = row.access_token
-    if not token or not row.page_id:
+    # Facebook Login rows send through their Page; Instagram Login rows have none.
+    if not token or not (row.page_id or row.is_instagram_login):
         return _error(409, "NO_TOKEN", "No token is saved for this account; the store must reconnect.")
     resp = jsonify({"success": True, "channel": row.channel,
                     "external_account_id": row.external_account_id,
+                    "login_type": row.login_type or "facebook",
                     "page_id": row.page_id, "access_token": token,
                     "display_name": row.display_name})
     resp.headers["Cache-Control"] = "no-store"

@@ -57,7 +57,6 @@ function Requirements() {
   return (
     <s-unordered-list>
       <s-list-item>An Instagram Business or Creator account</s-list-item>
-      <s-list-item>Linked to a Facebook Page you manage</s-list-item>
       <s-list-item>
         "Allow access to messages" switched on in Instagram (Settings → Messages
         and story replies → Message controls → Connected tools)
@@ -79,7 +78,7 @@ function ResultBanner({
       return (
         <s-banner tone="info" heading="Instagram wasn't connected">
           <s-paragraph>
-            The Facebook login was cancelled. You can try again any time.
+            The Instagram login was cancelled. You can try again any time.
           </s-paragraph>
         </s-banner>
       );
@@ -87,8 +86,8 @@ function ResultBanner({
       return (
         <s-banner tone="warning" heading="No Instagram account found">
           <s-paragraph>
-            Check these, and that you selected the Page and the Instagram
-            account when Facebook asked:
+            Check these, and that you chose the right Instagram account when
+            asked:
           </s-paragraph>
           <Requirements />
         </s-banner>
@@ -108,8 +107,8 @@ function ResultBanner({
       return (
         <s-banner tone="critical" heading={`Couldn't connect ${name}`}>
           <s-paragraph>
-            Facebook didn't allow MiraQ to receive this account's messages. Try
-            again, and accept all the permissions Facebook asks for.
+            Meta didn't allow MiraQ to receive this account's messages. Try
+            again, and accept all the permissions you're asked for.
           </s-paragraph>
         </s-banner>
       );
@@ -125,7 +124,7 @@ function ResultBanner({
       return (
         <s-banner tone="critical" heading="Instagram wasn't connected">
           <s-paragraph>
-            Something went wrong with the Facebook login. Please try again.
+            Something went wrong with the Instagram login. Please try again.
           </s-paragraph>
         </s-banner>
       );
@@ -135,11 +134,11 @@ function ResultBanner({
 /**
  * Connect / disconnect the store's Instagram account.
  *
- * Facebook Login can't run inside the admin, so only that step opens in a
+ * The Instagram login can't run inside the admin, so only that step opens in a
  * pop-up; its outcome is read back from the backend and shown here, and with
  * several accounts the merchant chooses here (instagram_connect.py, EMBEDDED
  * ADMIN). The page asks the backend rather than listening to the pop-up:
- * Facebook's pages can cut the pop-up's link back to this window.
+ * the login pages can cut the pop-up's link back to this window.
  */
 export default function InstagramSection({
   instagram,
@@ -272,14 +271,14 @@ export default function InstagramSection({
     return (
       <s-section>
         <s-stack direction="inline" gap="small-200" alignItems="center">
-          <s-spinner accessibilityLabel="Waiting for Facebook" />
-          <s-text>Finish connecting in the Facebook window.</s-text>
+          <s-spinner accessibilityLabel="Waiting for Instagram" />
+          <s-text>Finish connecting in the Instagram window.</s-text>
         </s-stack>
         {phase.blocked && (
           <s-paragraph>
             Your browser blocked the window.{" "}
             <s-link href={phase.url} target="_blank">
-              Open the Facebook login
+              Open the Instagram login
             </s-link>{" "}
             instead; this page updates when you're done.
           </s-paragraph>
@@ -422,7 +421,7 @@ export default function InstagramSection({
       <s-paragraph color="subdued">You need:</s-paragraph>
       <Requirements />
       <s-paragraph color="subdued">
-        Facebook login opens in a small window.
+        You'll log in with Instagram in a small window.
       </s-paragraph>
       <s-button variant="primary" onClick={start} disabled={working}>
         {phase.kind === "result" ? "Try again" : "Connect Instagram"}

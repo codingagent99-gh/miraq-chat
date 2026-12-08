@@ -35,9 +35,9 @@ POST /webhooks/woocommerce/<license_id>/instagram-start
 POST /webhooks/woocommerce/<license_id>/instagram-settings
 POST /webhooks/woocommerce/<license_id>/instagram-disconnect
     The plugin's Instagram tab (routes/instagram_connect.py, WORDPRESS
-    STORES): the store's connection status; a link that starts the Facebook
+    STORES): the store's connection status; a link that starts the Instagram
     Login connect flow in a new tab, {"connect_url"}; the switches, body any of
-    {"ai_replies", "text_only"} as booleans; and disconnecting (the Page is
+    {"ai_replies", "text_only"} as booleans; and disconnecting (the account is
     unsubscribed first). Each answers with the status. Signed with purposes
     "instagram-status", "instagram-start", "instagram-settings" and
     "instagram-disconnect".

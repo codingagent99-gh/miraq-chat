@@ -203,6 +203,20 @@ class RefreshScheduler:
         except Exception as e:
             logger.error(f"RefreshScheduler: store docs sweep failed | {e}", exc_info=True)
 
+        # ── Instagram Login tokens ──────────────────────────────────────────
+        # They expire after 60 days; each is renewed once it is a day old
+        # (routes/instagram_connect.refresh_instagram_tokens, which claims each
+        # row so only one worker renews it). Facebook Login rows hold Page
+        # tokens that don't expire and are not touched.
+        try:
+            with self._app.app_context():
+                from routes.instagram_connect import refresh_instagram_tokens
+                renewed = refresh_instagram_tokens()
+                if renewed:
+                    logger.info(f"RefreshScheduler: renewed {renewed} Instagram token(s)")
+        except Exception as e:
+            logger.error(f"RefreshScheduler: Instagram token sweep failed | {e}", exc_info=True)
+
         # ── Drop databases of long-archived tenants ─────────────────────────
         # The deferred half of teardown. Rows stay for audit with db_name
         # intact; only the physical database goes. Tenants whose database is

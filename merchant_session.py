@@ -20,7 +20,8 @@ and shape as the install `state` in routes/shopify_oauth.py.
 
 WordPress stores use the same tokens for the Instagram connect flow, with
 "wp:<license_id>" in place of the shop. They have no Shopify app secret, so
-theirs are signed with META_APP_SECRET, which only this backend holds. The
+theirs are signed with META_APP_SECRET (or INSTAGRAM_APP_SECRET when only
+Instagram Login is set up), which only this backend holds. The
 backend issues them only in answer to a request signed with the store's own
 site key (routes/webhook_routes.py, purpose "instagram-start"). The purpose
 string keeps tokens from one use (say an Instagram OAuth state) from being
@@ -39,10 +40,12 @@ from shopify_apps import app_for_shop
 # Purposes. Each has its own lifetime.
 PAGE = "merchant-page"        # carried on the app page's links and forms
 IG_STATE = "ig-connect-state"  # Facebook Login `state` round trip
+IG_LOGIN_STATE = "ig-login-state"  # Instagram Login `state` round trip
 
 _MAX_AGE = {
     PAGE: 60 * 60,      # an app page left open for an hour still works
     IG_STATE: 10 * 60,  # same window as the Shopify install state
+    IG_LOGIN_STATE: 10 * 60,
 }
 
 
@@ -52,7 +55,8 @@ WP_PREFIX = "wp:"
 
 def _secret_for(shop: str) -> str:
     if shop.startswith(WP_PREFIX):
-        return os.getenv("META_APP_SECRET", "").strip()
+        return (os.getenv("META_APP_SECRET", "").strip()
+                or os.getenv("INSTAGRAM_APP_SECRET", "").strip())
     return app_for_shop(shop).client_secret or ""
 
 
