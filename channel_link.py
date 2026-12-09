@@ -1,13 +1,13 @@
 """
 channel_link.py — one-time customer sign-in for channel users (Instagram,
-WhatsApp) on Shopify stores.
+WhatsApp) on Shopify and WooCommerce stores.
 
 A channel only tells us the sender's channel ID, never an email, so a guest
 who asks for their orders proves who they are ONCE with the store's own
-Shopify customer login. MiraQ then remembers channel user → Shopify customer
-in that store's database (models/channel_link.py) and keeps no Shopify token.
+customer login. MiraQ then remembers channel user → store customer in that
+store's database (models/channel_link.py).
 
-Flow
+Flow (Shopify)
   1. Guest asks for orders → create_link_request() → Sign in button with
      {base}/channel-link/start?s=<state>
   2. /channel-link/start  shows "You're linking this chat to <store>" and a
@@ -15,8 +15,30 @@ Flow
   3. Shopify → /channel-link/shopify/callback?code&state
      complete_sign_in(): token exchange (public client, no secret), then
      Customer Account API `customer { id emailAddress }`.
-  4. save_link() stores the customer ID; the customer's next message starts
-     with "Signed in as r***@…. Not you? Reply Sign out."
+  4. save_link() stores the customer ID (no Shopify token is kept); the
+     customer's next message starts with "Signed in as r***@…. Not you?
+     Reply Sign out."
+
+Flow (WooCommerce, plugin 1.0.17+)
+  The backend can't read a WooCommerce shopper's orders by itself: the
+  plugin returns them only for a token its own site key signed. So the
+  plugin hands MiraQ one, for that shopper only, when they link the chat.
+  1. As above; offered only when sign_in_available() (the plugin reported
+     support: POST /webhooks/woocommerce/<licence>/channel-sign-in).
+  2. /channel-link/start's Continue goes to the store's own site:
+     <wp_base_url>/?miraq_channel_link=<state>. The plugin sends a logged-out
+     shopper through My Account login, then asks "Link this chat to your
+     account?".
+  3. On Link, the plugin saves a link ID on the user, signs a chat token
+     (identity.verify_channel_token: aud "channel", 90 days) and posts
+     {state, token} to POST /webhooks/woocommerce/<licence>/channel-link,
+     signed with the site key. That route consumes the state, checks the
+     token and saves the link with the token (encrypted).
+  4. The plugin redirects to /channel-link/done?s=<state>: "You're signed in".
+  The token travels on the customer's order calls (identity.py →
+  woo_client). "Sign out" deletes the link and asks the plugin to drop the
+  link ID (revoke_on_store()), after which the plugin refuses the token. A
+  token the plugin refuses (user deleted, site key changed) removes the link.
 
 Shopify specifics (Customer Account API docs):
   - Endpoints are discovered from the storefront domain:
@@ -59,6 +81,11 @@ LINK_REQUEST_MINUTES = 10
 CUSTOMER_SCOPE = "openid email customer-account-api:full"
 CALLBACK_PATH = "/channel-link/shopify/callback"
 START_PATH = "/channel-link/start"
+DONE_PATH = "/channel-link/done"
+# WooCommerce: the query variable the plugin's sign-in page answers on.
+WP_QUERY_VAR = "miraq_channel_link"
+# How long after signing in the "You're signed in" page still shows.
+DONE_PAGE_MINUTES = 30
 
 
 # The public App Store app reads only the customer ID from the Customer
@@ -133,7 +160,86 @@ def ensure_tables(tenant) -> None:
         engine = get_engine_registry().get_engine(tenant.db_name)
         db.metadata.create_all(bind=engine, tables=[ChannelLink.__table__, ChannelLinkRequest.__table__],
                                checkfirst=True)
+        _add_missing_columns(engine)
         _ensured.add(tenant.db_name)
+
+
+# Columns added to channel_links after its first release.
+_ADDED_COLUMNS = (("link_token_encrypted", "TEXT"),)
+
+
+def _add_missing_columns(engine) -> None:
+    from sqlalchemy import inspect, text
+    have = {c["name"] for c in inspect(engine).get_columns("channel_links")}
+    missing = [(name, ddl) for name, ddl in _ADDED_COLUMNS if name not in have]
+    if not missing:
+        return
+    with engine.begin() as conn:
+        for name, ddl in missing:
+            conn.execute(text(f"ALTER TABLE channel_links ADD COLUMN {name} {ddl}"))
+    logger.info(f"channel_link: added columns {[n for n, _ in missing]} to channel_links")
+
+
+# ── Which stores can offer sign-in ───────────────────────────────────────────
+
+def _wp_base(tenant) -> str:
+    return str(getattr(tenant, "wp_base_url", "") or "").strip().rstrip("/")
+
+
+def sign_in_available(tenant) -> bool:
+    """
+    Shopify stores always. WooCommerce stores once their plugin reported that
+    it handles the sign-in page (tenants.features["channel_sign_in"], set by
+    POST /webhooks/woocommerce/<licence>/channel-sign-in), with a site URL
+    and site key on record. An older plugin would just show its home page.
+    """
+    if tenant is None:
+        return False
+    backend = (tenant.ecommerce_backend or "woocommerce")
+    if backend == "shopify":
+        return True
+    if backend != "woocommerce":
+        return False
+    import site_key
+    return (bool((tenant.features or {}).get("channel_sign_in"))
+            and bool(_wp_base(tenant))
+            and bool(site_key.public_key_b64(tenant)))
+
+
+def store_sign_in_url(tenant, state: str, channel: str) -> str:
+    """WooCommerce: the plugin's sign-in page on the store's own site."""
+    from urllib.parse import urlencode
+    return f"{_wp_base(tenant)}/?" + urlencode({WP_QUERY_VAR: state, "channel": channel})
+
+
+def revoke_on_store(tenant, token: str) -> None:
+    """
+    WooCommerce, best effort, in the background: ask the plugin to drop the
+    link ID in this chat token (DELETE miraq/v1/channel-link with the token),
+    so it stops working at once instead of at expiry. Never raises.
+    """
+    base = _wp_base(tenant)
+    if not token or not base:
+        return
+    from http_profiles import HttpProfileState, send
+    from url_guard import GuardedSession
+    try:
+        state = HttpProfileState.from_tenant(tenant)
+    except Exception:
+        state = HttpProfileState()
+    tenant_id = str(tenant.tenant_id)
+
+    def _run():
+        try:
+            resp = send(GuardedSession(), "DELETE", f"{base}/wp-json/miraq/v1/channel-link",
+                        state=state, headers={"X-MiraQ-Identity": token}, timeout=10)
+            logger.info(f"channel_link: store asked to sign the link out | tenant={tenant_id} | "
+                        f"status={resp.status_code}")
+        except Exception as e:
+            logger.warning(f"channel_link: store sign-out call failed | tenant={tenant_id} | "
+                           f"{type(e).__name__}: {e}")
+
+    threading.Thread(target=_run, name="channel-link-revoke", daemon=True).start()
 
 
 # ── Links ────────────────────────────────────────────────────────────────────
@@ -146,10 +252,16 @@ def find_link(channel: str, channel_user_id: str):
     return link if link is not None and link.is_valid() else None
 
 
-def save_link(channel: str, channel_user_id: str, customer_id: str, email: str):
-    """Create or replace this channel user's link (one per user per store)."""
+def save_link(channel: str, channel_user_id: str, customer_id: str, email: str,
+              link_token: str = "", expires_at=None):
+    """Create or replace this channel user's link (one per user per store).
+
+    link_token / expires_at: WooCommerce only — the plugin's chat token and
+    its expiry (the link never outlives the token).
+    """
     from models import db
     from models.channel_link import ChannelLink
+    from tenant_crypto import encrypt_secret
     now = _utcnow()
     # channel_user_id is encrypted when ENCRYPT_CUSTOMER_DATA=1; filter_by matches
     # the row in either form, so an existing link is updated, never duplicated.
@@ -163,13 +275,16 @@ def save_link(channel: str, channel_user_id: str, customer_id: str, email: str):
     link.email_display = mask_email(email)
     link.linked_at = now
     link.expires_at = now + timedelta(days=CHANNEL_LINK_TTL_DAYS)
+    if expires_at is not None and expires_at < link.expires_at:
+        link.expires_at = expires_at
+    link.link_token_encrypted = encrypt_secret(link_token) if link_token else None
     link.notice_pending = True
     try:
         db.session.commit()
     except IntegrityError:
         # A parallel callback for the same user won the insert; update that row.
         db.session.rollback()
-        return save_link(channel, channel_user_id, customer_id, email)
+        return save_link(channel, channel_user_id, customer_id, email, link_token, expires_at)
     logger.info(
         f"channel_link: linked | {channel} user → customer {customer_id}"
         + (" (replaced a different customer)" if replaced else "")
@@ -177,14 +292,20 @@ def save_link(channel: str, channel_user_id: str, customer_id: str, email: str):
     return link
 
 
-def unlink(channel: str, channel_user_id: str) -> bool:
+def unlink(channel: str, channel_user_id: str, tenant=None) -> bool:
+    """Delete this channel user's link. With `tenant`, a WooCommerce link's
+    chat token is also signed out on the store (revoke_on_store)."""
     from models import db
     from models.channel_link import ChannelLink
-    n = (ChannelLink.query.filter_by(channel=channel, channel_user_id=channel_user_id)
-         .delete(synchronize_session=False))
+    query = ChannelLink.query.filter_by(channel=channel, channel_user_id=channel_user_id)
+    tokens = [row.link_token for row in query.all()] if tenant is not None else []
+    n = query.delete(synchronize_session=False)
     db.session.commit()
     if n:
         logger.info(f"channel_link: unlinked | {channel} user")
+    for token in tokens:
+        if token:
+            revoke_on_store(tenant, token)
     return bool(n)
 
 
@@ -230,6 +351,17 @@ def pending_request(state: str):
         return None
     expires = row.expires_at if row.expires_at.tzinfo else row.expires_at.replace(tzinfo=timezone.utc)
     return row if expires > _utcnow() else None
+
+
+def used_request(state: str):
+    """The request for this state if it was used in the last DONE_PAGE_MINUTES
+    (for the "You're signed in" page), else None."""
+    from models.channel_link import ChannelLinkRequest
+    row = ChannelLinkRequest.query.filter_by(state_hash=_hash(state)).first()
+    if row is None or row.used_at is None:
+        return None
+    used = row.used_at if row.used_at.tzinfo else row.used_at.replace(tzinfo=timezone.utc)
+    return row if used > _utcnow() - timedelta(minutes=DONE_PAGE_MINUTES) else None
 
 
 def consume_request(state: str):

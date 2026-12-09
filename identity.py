@@ -28,11 +28,21 @@ Identity now comes only from sources a browser cannot forge:
   Channels     routes/channel.py sets CHANNEL_ENVIRON_KEY on the in-process
                request it builds. WSGI environ keys without an HTTP_ prefix
                cannot be set by an HTTP client, so this cannot be spoofed.
+               For WooCommerce stores it also carries the shopper's chat
+               token (below), forwarded to the plugin like a widget token.
 
 Token format (WooCommerce): base64url(json payload) + "." + base64url(sig)
   payload: {"v": 2, "lid": license_id, "cid": wp_user_id, "role": str,
             "email": str, "iat": unix, "exp": unix}
   sig:     Ed25519(site private key, <payload part as ASCII>)
+
+  Chat tokens (plugin 1.0.17+): the same format plus "aud": "channel" and
+  "lnk" (the link ID the plugin keeps on the user), role always "customer",
+  valid 90 days. The plugin signs one when a shopper links an Instagram or
+  WhatsApp chat to their account (channel_link.py); MiraQ keeps it, encrypted,
+  with the link and sends it on that shopper's order calls. The plugin stops
+  accepting it once the link is signed out. verify_channel_token() accepts
+  only these; verify_woo_identity() (the widget's) refuses them.
 
   v1 tokens (plugin before 1.0.8, HMAC with the old WooCommerce secret) are
   no longer verified. One from a page rendered by an old plugin is answered
@@ -58,6 +68,7 @@ CHANNEL_ENVIRON_KEY = "miraq.channel_identity"
 
 _TOKEN_V1 = 1   # pre-1.0.8, no longer verified — see the module docstring
 _TOKEN_V2 = 2   # Ed25519 site key
+CHANNEL_TOKEN_AUD = "channel"
 # Tolerance for clock differences between the WordPress host and this server.
 _CLOCK_SKEW_S = 120
 
@@ -154,6 +165,10 @@ def verify_woo_identity(token: str, *, license_id: str, public_key=None,
     if str(payload.get("lid") or "") != str(license_id or ""):
         logger.warning("identity: token issued for a different store — treating as guest")
         return GUEST
+    # A chat token is never a widget token (it reaches no browser anyway).
+    if payload.get("aud"):
+        logger.warning("identity: chat token sent as a widget token — treating as guest")
+        return GUEST
 
     now = time.time() if now is None else now
     try:
@@ -177,6 +192,56 @@ def verify_woo_identity(token: str, *, license_id: str, public_key=None,
         source="wp_token",
         token=token,
     )
+
+
+def verify_channel_token(token: str, *, license_id: str, public_key=None,
+                         now: Optional[float] = None) -> Optional[dict]:
+    """
+    The claims of a chat token the plugin signed when a shopper linked a
+    channel chat: {"customer_id", "email", "link_id", "expires_at"}, or None
+    when it is malformed, not signed by this store's site key, for another
+    store, not a chat token, expired, or names no customer.
+    """
+    from site_key import verify as _verify_site_signature
+    if not token or public_key is None:
+        return None
+    try:
+        body, sig = token.split(".", 1)
+        payload = json.loads(_b64url_decode(body))
+    except Exception:
+        logger.warning("identity: malformed chat token")
+        return None
+    if not isinstance(payload, dict) or payload.get("v") != _TOKEN_V2:
+        logger.warning("identity: chat token has an unsupported version")
+        return None
+    if not _verify_site_signature(public_key, body.encode("ascii"), sig):
+        logger.warning("identity: chat token signature mismatch")
+        return None
+    if str(payload.get("lid") or "") != str(license_id or ""):
+        logger.warning("identity: chat token issued for a different store")
+        return None
+    if payload.get("aud") != CHANNEL_TOKEN_AUD or not str(payload.get("lnk") or "").strip():
+        logger.warning("identity: not a chat token")
+        return None
+    now = time.time() if now is None else now
+    try:
+        iat, exp = int(payload.get("iat", 0)), int(payload.get("exp", 0))
+    except (TypeError, ValueError):
+        return None
+    if iat > now + _CLOCK_SKEW_S or exp <= now:
+        logger.warning("identity: chat token outside its lifetime")
+        return None
+    cid = payload.get("cid")
+    cid = str(cid) if cid not in (None, "", 0, "0") else ""
+    if not cid:
+        return None
+    from datetime import datetime, timezone
+    return {
+        "customer_id": cid,
+        "email": str(payload.get("email") or ""),
+        "link_id": str(payload.get("lnk")),
+        "expires_at": datetime.fromtimestamp(exp, tz=timezone.utc),
+    }
 
 
 # ── per-request resolution ───────────────────────────────────────────────────
@@ -242,12 +307,14 @@ def resolve_identity(tenant) -> Identity:
     """Verified identity for this request. Raises IdentityExpired (WooCommerce only)."""
     channel = request.environ.get(CHANNEL_ENVIRON_KEY)
     if isinstance(channel, dict):
-        # customer_id here comes from channel_links (a verified Shopify
-        # sign-in), looked up by routes/channel.py — never from the caller.
+        # customer_id here comes from channel_links (a verified sign-in with
+        # the store's login), looked up by routes/channel.py — never from the
+        # caller. WooCommerce links also carry the plugin-signed chat token.
         cid = str(channel.get("customer_id") or "")
         return Identity(customer_id=cid, role="customer" if cid else "guest", source="channel",
                         channel=str(channel.get("channel") or ""),
-                        channel_user_id=str(channel.get("channel_user_id") or ""))
+                        channel_user_id=str(channel.get("channel_user_id") or ""),
+                        token=str(channel.get("token") or "") if cid else "")
 
     if (tenant.ecommerce_backend or "woocommerce") == "shopify":
         return _shopify_identity(tenant)

@@ -1,17 +1,22 @@
 """
-routes/channel_link.py — the two web pages of the channel sign-in
+routes/channel_link.py — the web pages of the channel sign-in
 (see channel_link.py for the whole flow).
 
   GET /channel-link/start?s=<state>
-      "You're linking this chat to <store>" + Continue → Shopify sign-in.
+      "You're linking this chat to <store>" + Continue → the store's sign-in
+      (Shopify's customer login, or the WooCommerce site's plugin page).
   GET /channel-link/shopify/callback?code&state   (or ?error=…&state)
-      Finishes the sign-in, saves the link, says "go back to the chat".
+      Shopify: finishes the sign-in, saves the link, says "go back to the chat".
+  GET /channel-link/done?s=<state>
+      WooCommerce: where the plugin sends the shopper after it linked the chat
+      (POST /webhooks/woocommerce/<licence>/channel-link, routes/webhook_routes.py).
+      Says "go back to the chat"; shows only within DONE_PAGE_MINUTES.
 
-Both are exempt from licence-based tenant lookup (store_registry): the store
+All are exempt from licence-based tenant lookup (store_registry): the store
 comes from the state value, and the state is what authenticates the request.
 
 Every page is sent with Referrer-Policy: no-referrer, because the state is in
-the URL and must not leak to Shopify's page in a Referer header, and with
+the URL and must not leak to the store's page in a Referer header, and with
 X-Frame-Options: DENY and no-store caching.
 """
 
@@ -127,6 +132,10 @@ def _error_page(message: str, status: int = 400):
 
 
 def _store_label(tenant) -> str:
+    if (tenant.ecommerce_backend or "") != "shopify":
+        from urllib.parse import urlparse
+        domain = (tenant.site_domain or urlparse(tenant.wp_base_url or "").hostname or "").strip()
+        return domain[4:] if domain.startswith("www.") else domain or "this store"
     domain = (tenant.shopify_domain or "").strip()
     return domain[: -len(".myshopify.com")] if domain.endswith(".myshopify.com") else domain or "this store"
 
@@ -160,7 +169,7 @@ def _start_page_store_name(tenant, channel: str) -> str:
     """
     The store's name as a shopper knows it. Instagram: the Facebook Page name
     saved at connect, else the @handle they're chatting with, else the
-    myshopify label. Other channels: the myshopify label, as before.
+    store's label (myshopify name or site domain). Other channels: the label.
     """
     if channel == "instagram":
         try:
@@ -258,9 +267,10 @@ def _close_script() -> str:
 
 
 def _load(state: str):
-    """(tenant, None) for a Shopify store whose database is bound, else (None, error page)."""
+    """(tenant, None) for a store that offers sign-in, with its database bound,
+    else (None, error page)."""
     tenant = cl.tenant_from_state(state)
-    if tenant is None or (tenant.ecommerce_backend or "") != "shopify" or not tenant.is_active:
+    if tenant is None or not tenant.is_active or not cl.sign_in_available(tenant):
         return None, _error_page("This sign-in link isn't valid.", 404)
     bind_tenant_db(tenant)
     cl.ensure_tables(tenant)
@@ -277,7 +287,10 @@ def channel_link_start():
     if row is None:
         return _error_page("This sign-in link has expired or was already used.", 410)
     try:
-        url = cl.authorize_url(tenant, state, row)
+        if (tenant.ecommerce_backend or "") == "shopify":
+            url = cl.authorize_url(tenant, state, row)
+        else:
+            url = cl.store_sign_in_url(tenant, state, row.channel)
     except cl.ChannelLinkError as e:
         logger.error(f"channel_link: start failed | tenant={tenant.tenant_id} | {e}")
         return _error_page(e.user_message, 502)
@@ -323,6 +336,35 @@ def channel_link_callback():
         return _error_page(e.user_message, 502)
 
     link = cl.save_link(row.channel, row.channel_user_id, customer_id, email)
+    sent = notify_signed_in(tenant, row, link)
+    return _signed_in_page(tenant, row, link, sent)
+
+
+def notify_signed_in(tenant, row, link) -> bool:
+    """Instagram: send the "You're signed in" message in the chat. True if sent."""
+    if row.channel != "instagram":
+        return False
+    return _send_signed_in_message(_instagram_connection(tenant), link, row.channel_user_id)
+
+
+@channel_link_bp.route(cl.DONE_PATH, methods=["GET"])
+def channel_link_done():
+    """WooCommerce: the plugin linked the chat and sent the shopper here."""
+    state = (request.args.get("s") or "").strip()
+    tenant, err = _load(state)
+    if err:
+        return err
+    row = cl.used_request(state)
+    link = cl.find_link(row.channel, row.channel_user_id) if row is not None else None
+    if row is None or link is None:
+        return _error_page("This sign-in link has expired or was already used.", 410)
+    # The completion call sent the Instagram message; it clears notice_pending.
+    sent = row.channel == "instagram" and not link.notice_pending
+    return _signed_in_page(tenant, row, link, sent)
+
+
+def _signed_in_page(tenant, row, link, sent: bool):
+    """The "You're signed in" page, for both stores' sign-ins."""
     channel = html.escape(row.channel.capitalize())
     linked_to = (f"<p>Your {channel} chat is now linked to "
                  f"<strong>{html.escape(link.email_display or 'your account')}</strong>.</p>")
@@ -334,7 +376,6 @@ def channel_link_callback():
                      icon="success")
 
     connection = _instagram_connection(tenant)
-    sent = _send_signed_in_message(connection, link, row.channel_user_id)
 
     # Inside the Instagram app the page can't close itself, and an ig.me link
     # only loads Instagram's website in the same in-app browser — so there the

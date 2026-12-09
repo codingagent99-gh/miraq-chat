@@ -243,6 +243,42 @@ def is_shopper_route(endpoint) -> bool:
     return any(path.endswith(r) or f"{r}/" in path for r in SHOPPER_PLUGIN_ROUTES)
 
 
+# Chat tokens (channel sign-in, identity.verify_channel_token) the plugin
+# answered 401 to: the shopper was deleted, signed the link out, or the site
+# key changed. Kept as hashes; routes/channel.py checks its link's token after
+# each turn (pop_refused_token) and removes a refused link. Recorded from the
+# worker threads too, so it can't live on the request.
+_refused_tokens: set = set()
+_refused_lock = _threading.Lock()
+_REFUSED_MAX = 1000
+
+
+def _token_key(token: str) -> str:
+    import hashlib
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def note_refused_token(token: str) -> None:
+    if not token:
+        return
+    with _refused_lock:
+        if len(_refused_tokens) >= _REFUSED_MAX:
+            _refused_tokens.clear()
+        _refused_tokens.add(_token_key(token))
+
+
+def pop_refused_token(token: str) -> bool:
+    """True (once) if the plugin refused this token since it was last checked."""
+    if not token:
+        return False
+    key = _token_key(token)
+    with _refused_lock:
+        if key in _refused_tokens:
+            _refused_tokens.discard(key)
+            return True
+    return False
+
+
 def _current_identity_token() -> str:
     try:
         from identity import current_identity
@@ -574,6 +610,8 @@ class WooClient:
                         _err["error_message"] = _body.get("message")
                 except Exception:
                     pass
+                if shopper and e.response.status_code == 401:
+                    note_refused_token(headers.get("X-MiraQ-Identity", ""))
             return _err
 
     def execute_all(self, api_calls: List[WooAPICall]) -> List[dict]:

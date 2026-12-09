@@ -1412,8 +1412,10 @@ def _channel_sign_in_prompt(intent, conversation, page):
 
     None for everyone else: website visitors (their identity comes from the
     widget), signed-in channel customers, and questions that need no account.
-    Sign-in currently uses the store's Shopify customer login, so WooCommerce
-    stores get a plain "not available here" instead of a link.
+    Shopify stores sign in with their Shopify customer login; WooCommerce
+    stores through the plugin, once it reported support
+    (channel_link.sign_in_available). Other stores get a plain "not available
+    here" instead of a link.
     """
     ident = current_identity()
     if ident.source != "channel" or not ident.is_guest or intent not in _ACCOUNT_INTENTS:
@@ -1423,11 +1425,11 @@ def _channel_sign_in_prompt(intent, conversation, page):
         "session_id": str(conversation.id), "flow_state": FlowState.IDLE.value,
         "pagination": default_pagination(page),
     }
-    if current_backend() != "shopify" or not ident.channel_user_id:
+    import channel_link
+    if not ident.channel_user_id or not channel_link.sign_in_available(g.tenant):
         return jsonify({**base, "bot_message": _SIGN_IN_UNAVAILABLE_TEXT, "actions": [],
                         "metadata": {"sign_in_required": True, "sign_in_available": False}}), 200
 
-    import channel_link
     url = channel_link.create_link_request(
         g.tenant, ident.channel, ident.channel_user_id, conversation.id,
     )

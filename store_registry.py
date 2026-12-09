@@ -60,7 +60,7 @@ _EXEMPT_PATHS = {
     # Channel customer sign-in pages (routes/channel_link.py). Opened from a
     # Sign in button in Instagram/WhatsApp, so no licence header; the store
     # comes from the state value, which also authenticates the request.
-    "/channel-link/start", "/channel-link/shopify/callback",
+    "/channel-link/start", "/channel-link/shopify/callback", "/channel-link/done",
     # Shopify install flow (routes/shopify_oauth.py). These run BEFORE a
     # tenant exists — the callback is what creates it — and authenticate with
     # the app-level hmac + state nonce instead.

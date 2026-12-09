@@ -42,6 +42,22 @@ POST /webhooks/woocommerce/<license_id>/instagram-disconnect
     "instagram-status", "instagram-start", "instagram-settings" and
     "instagram-disconnect".
 
+POST /webhooks/woocommerce/<license_id>/channel-sign-in
+    The plugin (1.0.17+) reports once, after it is installed or updated, that
+    it serves the shopper sign-in page for Instagram/WhatsApp chats. Sets
+    tenants.features["channel_sign_in"], which turns on the chat's Sign in
+    button for this store (channel_link.sign_in_available). Signed with
+    purpose "channel-sign-in".
+
+POST /webhooks/woocommerce/<license_id>/channel-link
+    The plugin's sign-in page, after the shopper chose "Link this chat":
+    body {"state", "token"} — the state from the chat's Sign in link and the
+    chat token the plugin signed for that shopper (identity.verify_channel_token).
+    Uses the state once, saves the link with the token (encrypted) and, on
+    Instagram, sends "You're signed in" in the chat. The plugin then sends
+    the shopper to /channel-link/done. Errors carry a message for the shopper.
+    Signed with purpose "channel-link".
+
 Catalog push (the reference's /catalog-push) is deliberately NOT here — per
 the conversion plan's D2 it is adopted only if a tenant's host WAFs
 backend-initiated WooCommerce calls; the catalog-version probe covers
@@ -324,3 +340,60 @@ def woocommerce_instagram_disconnect(license_id):
     removed = instagram_connect.disconnect_store(tenant_row)  # unsubscribes the Page first
     logger.info(f"InstagramDisconnect: removed {removed} connection(s) | tenant={license_id}")
     return jsonify(instagram_connect.wp_status(tenant_row)), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/channel-sign-in", methods=["POST"])
+def woocommerce_channel_sign_in(license_id):
+    tenant_row, err = _store_call(license_id, "channel-sign-in", "ChannelSignIn")
+    if err:
+        return err
+    from sqlalchemy.orm.attributes import flag_modified
+    features = dict(tenant_row.features or {})
+    if features.get("channel_sign_in") is not True:
+        features["channel_sign_in"] = True
+        tenant_row.features = features
+        flag_modified(tenant_row, "features")
+        db.session.commit()
+        logger.info(f"ChannelSignIn: chat sign-in turned on | tenant={license_id}")
+    return jsonify({"success": True}), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/channel-link", methods=["POST"])
+def woocommerce_channel_link(license_id):
+    tenant_row, err = _store_call(license_id, "channel-link", "ChannelLink")
+    if err:
+        return err
+    payload = request.get_json(silent=True)
+    state = str((payload or {}).get("state") or "").strip() if isinstance(payload, dict) else ""
+    token = str((payload or {}).get("token") or "").strip() if isinstance(payload, dict) else ""
+    if not state or not token:
+        return jsonify({"error": "malformed payload"}), 400
+
+    import channel_link as cl
+    import identity
+    from store_registry import bind_tenant_db
+    from routes.channel_link import notify_signed_in
+
+    expired = "This sign-in link has expired or was already used. Go back to the chat and ask again."
+    named = cl.tenant_from_state(state)
+    if named is None or str(named.tenant_id) != str(tenant_row.tenant_id):
+        logger.warning(f"ChannelLink: state is for another store | tenant={license_id}")
+        return jsonify({"error": expired}), 400
+
+    claims = identity.verify_channel_token(
+        token, license_id=tenant_row.license_id, public_key=site_key.public_key_for(tenant_row))
+    if claims is None:
+        logger.warning(f"ChannelLink: chat token refused | tenant={license_id}")
+        return jsonify({"error": "The store couldn't confirm your account. Please try again."}), 400
+
+    bind_tenant_db(tenant_row)
+    cl.ensure_tables(tenant_row)
+    row = cl.consume_request(state)
+    if row is None:
+        return jsonify({"error": expired}), 410
+
+    link = cl.save_link(row.channel, row.channel_user_id, claims["customer_id"], claims["email"],
+                        link_token=token, expires_at=claims["expires_at"])
+    sent = notify_signed_in(tenant_row, row, link)
+    logger.info(f"ChannelLink: {row.channel} chat linked | tenant={license_id} | message_sent={sent}")
+    return jsonify({"success": True, "channel": row.channel}), 200

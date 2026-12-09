@@ -72,6 +72,7 @@ from store_registry import bind_tenant_db, get_tenant_registry
 from identity import CHANNEL_ENVIRON_KEY
 import channel_link
 import miraq_trace
+import woo_client
 
 logger = get_logger("miraq_chat")
 
@@ -83,7 +84,8 @@ _SESSION_NAMESPACE = uuid.UUID("6f1c2a9e-3b7d-4c55-9a2e-6d0f5b8e41c7")
 # No identity is accepted from the caller: not role/email (they unlock rep and
 # admin flows) and, since channel sign-in, not customer_id either. Who a
 # channel user is comes only from channel_links — a verified, one-time sign-in
-# with the store's Shopify login (channel_link.py).
+# with the store's own login (Shopify, or the WooCommerce site through the
+# plugin; channel_link.py).
 _ALLOWED_CONTEXT_KEYS = ()
 
 UNLINKED_TEXT = (
@@ -91,6 +93,12 @@ UNLINKED_TEXT = (
     "to see your orders again, just ask and I'll send a sign-in link."
 )
 NOT_LINKED_TEXT = "You're not signed in on this chat, so there's nothing to sign out of."
+# WooCommerce: the store stopped accepting this chat's sign-in (the account
+# was removed, or the store's MiraQ plugin was set up again).
+SIGN_IN_ENDED_TEXT = (
+    "Your sign-in on this chat has ended, so I couldn't load your account. "
+    "Ask again, for example “show my orders”, and I'll send a new sign-in link."
+)
 
 # Statuses the inner /chat turn knows how to answer (see store_registry).
 _SERVABLE_STATUSES = frozenset({"active", "warming", "provision_failed"})
@@ -133,12 +141,13 @@ def _last_user_message(session_id: uuid.UUID) -> str:
 
 
 def _dispatch_chat(body: dict, session_id: uuid.UUID, license_id: str,
-                   channel: str, channel_user_id: str, customer_id: str):
+                   channel: str, channel_user_id: str, customer_id: str, token: str = ""):
     """Run POST /chat in-process for this tenant. Returns (status_code, json_dict).
 
     /chat ignores identity in the body (identity.py). The verified customer
-    (from channel_links, or "" for a guest) and the channel user travel on the
-    in-process request's environ, which an HTTP client cannot set.
+    (from channel_links, or "" for a guest), WooCommerce's chat token and the
+    channel user travel on the in-process request's environ, which an HTTP
+    client cannot set.
     """
     app = current_app._get_current_object()
     remote_addr = request.remote_addr or ""
@@ -157,6 +166,7 @@ def _dispatch_chat(body: dict, session_id: uuid.UUID, license_id: str,
                     "customer_id": str(customer_id or ""),
                     "channel": channel,
                     "channel_user_id": channel_user_id,
+                    "token": token or "",
                 },
             },
         ):
@@ -406,7 +416,7 @@ def _channel_chat():
 
     # ── "unlink" / "log out": handled here, never sent to the chat engine ──
     if message.strip().lower() in channel_link.UNLINK_COMMANDS:
-        was_linked = channel_link.unlink(channel, user_id)
+        was_linked = channel_link.unlink(channel, user_id, tenant=tenant)
         conv = db.session.get(Conversation, session_id)
         if conv is not None and was_linked:
             # Clear the account state the signed-in turns built up.
@@ -436,8 +446,23 @@ def _channel_chat():
     miraq_trace.received(channel, user_id, session_id,
                          tenant.site_domain or tenant.shopify_domain, message, link is not None)
 
+    link_token = link.link_token if link is not None else ""
     status, data = _dispatch_chat(chat_body, session_id, tenant.license_id,
-                                  channel, user_id, link.customer_id if link else "")
+                                  channel, user_id, link.customer_id if link else "", link_token)
+
+    # WooCommerce: the plugin refused this chat's token, so the link is over.
+    if link_token and woo_client.pop_refused_token(link_token):
+        channel_link.unlink(channel, user_id)
+        conv = db.session.get(Conversation, session_id)
+        if conv is not None:
+            conv.customer_id = None
+            conv.context_data = {}
+            conv.flow_state = "idle"
+            db.session.commit()
+        link = None
+        logger.info(f"POST /chat/channel | store refused the chat sign-in, link removed | "
+                    f"tenant={tenant.tenant_id} | {channel}")
+        data = {"success": True, "bot_message": SIGN_IN_ENDED_TEXT, "intent": data.get("intent", "")}
 
     if channel in _IN_CHAT_HANDOFF_CHANNELS and status < 400 and _is_handoff_request(data):
         data = _in_chat_handoff(data, channel, connection, tenant)
