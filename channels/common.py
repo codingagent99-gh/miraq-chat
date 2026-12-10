@@ -30,10 +30,11 @@ from channels import cart as cart_mod
 SUPPORTED_CHANNELS = frozenset({"whatsapp", "instagram"})
 
 # Catalog names written into the message text, like the widget's tile grid:
-# the reply options can't hold them all (Instagram 13, WhatsApp 10). Kept to
-# one Instagram message (1000 chars); a bigger catalog lists its largest
-# entries by item count and says how many more there are.
-MAX_CATALOG_TEXT = 800
+# the reply options can't hold them all (Instagram 13, WhatsApp 10). Every
+# name is listed; the names are wrapped into lines of at most this many
+# characters, between entries, so a channel that splits long text (Instagram,
+# 1000 per message) never cuts a name in half.
+CATALOG_LINE = 300
 
 SHOW_MORE_TITLE = "Show more"
 
@@ -291,10 +292,10 @@ def _product_card(p: dict, symbol: str) -> Optional[ProductCard]:
 
 def _catalog_text(categories: list) -> str:
     """Every catalog name with its item count, categories then tags, like the
-    widget's tiles. Over MAX_CATALOG_TEXT, the entries with the most items are
-    kept (in their usual order) and the rest are counted."""
-    entries = []
-    for i, c in enumerate(categories):
+    widget's tiles: "Floor – 14 · Sale – 8". The count follows a dash, not in
+    brackets: "(8)" ends in "8)", which can be shown as the 😎 emoticon."""
+    groups = {"category": [], "tag": []}
+    for c in categories:
         name = (c.get("name") or "").replace("&amp;", "&").strip()
         if not name:
             continue
@@ -302,32 +303,27 @@ def _catalog_text(categories: list) -> str:
             count = int(c.get("count") or 0)
         except (TypeError, ValueError):
             count = 0
-        entries.append((i, name, count, "tag" if c.get("type") == "tag" else "category"))
-    if not entries:
+        groups["tag" if c.get("type") == "tag" else "category"].append(
+            f"{name} – {count}" if count > 0 else name)
+
+    def wrap(names) -> str:
+        lines, line = [], ""
+        for n in names:
+            candidate = f"{line} · {n}" if line else n
+            if line and len(candidate) > CATALOG_LINE:
+                lines.append(line + " ·")
+                line = n
+            else:
+                line = candidate
+        lines.append(line)
+        return "\n".join(lines)
+
+    blocks = [(header, wrap(groups[kind]))
+              for kind, header in (("category", "Categories"), ("tag", "Tags")) if groups[kind]]
+    if not blocks:
         return ""
-
-    def render(chosen) -> str:
-        groups = []
-        for kind, header in (("category", "Categories"), ("tag", "Tags")):
-            names = [f"{n} ({k})" if k > 0 else n for _, n, k, t in chosen if t == kind]
-            if names:
-                groups.append((header, " · ".join(names)))
-        if len(groups) == 1:
-            return groups[0][1]
-        return "\n\n".join(f"{h}\n{body}" for h, body in groups)
-
-    text = render(entries)
-    if len(text) <= MAX_CATALOG_TEXT:
-        return text + "\n\nPick one below, or send a name from the list."
-    chosen = []
-    for e in sorted(entries, key=lambda e: -e[2]):
-        trial = sorted(chosen + [e])
-        if len(render(trial)) > MAX_CATALOG_TEXT:
-            break
-        chosen = trial
-    more = len(entries) - len(chosen)
-    return (render(chosen) +
-            f"\n\n…and {more} more. Pick one below, or send a category name to find it.")
+    text = blocks[0][1] if len(blocks) == 1 else "\n\n".join(f"{h}\n{body}" for h, body in blocks)
+    return text + "\n\nPick one below, or send a name from the list."
 
 
 def _order_number(o: dict) -> str:

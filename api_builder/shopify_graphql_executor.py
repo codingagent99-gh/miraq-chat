@@ -53,6 +53,7 @@ from typing import Optional
 import requests as http_requests
 
 from app_config import SHOPIFY_API_VERSION
+from store_loader.shopify_fetcher import is_hidden_collection
 from chat_logger import get_logger
 from models.shopify_token import ShopifyToken
 from api_builder import shopify_search_diag
@@ -867,7 +868,10 @@ def _to_woo_shape(gql_product: dict, link_base: str) -> dict:
         "permalink":     f"{link_base}/products/{gql_product['handle']}",
         "categories": [
             {"id": i + 1, "name": c["title"], "slug": c["handle"]}
-            for i, c in enumerate(gql_product.get("collections", []))
+            for i, c in enumerate(
+                c for c in gql_product.get("collections", [])
+                if not is_hidden_collection(c.get("handle"))  # Home page (shopify_fetcher)
+            )
         ],
         "tags": [
             {"id": i + 1, "name": t, "slug": t.lower().replace(" ", "-")}

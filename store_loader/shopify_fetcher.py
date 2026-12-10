@@ -422,6 +422,17 @@ def _sale_split(price, compare_at) -> Tuple[str, str, str]:
     return price_str, price_str, ""
 
 
+# Shopify's built-in "Home page" collection: it only picks the products the
+# theme features on the storefront's home page, so it isn't offered as a
+# category (catalog lists, tiles, chat). Matched by handle, so it stays hidden
+# if renamed. The collection itself is untouched in Shopify.
+HIDDEN_COLLECTION_HANDLES = frozenset({"frontpage"})
+
+
+def is_hidden_collection(handle) -> bool:
+    return str(handle or "").strip().lower() in HIDDEN_COLLECTION_HANDLES
+
+
 def _normalise_collection(c: dict, idx: int) -> dict:
     """Shopify collection → Woo-shaped category dict consumed by lookup_builder."""
     return {
@@ -563,6 +574,7 @@ def _normalise_product(p: dict, idx: int, store_domain: str = "", storefront_url
                 "slug": e["node"].get("handle", ""),
             }
             for i, e in enumerate(cat_edges)
+            if not is_hidden_collection(e["node"].get("handle"))
         ],
         "tags": [
             # Shopify tags are bare strings with no GID, so the id is a
@@ -804,7 +816,8 @@ def load_from_shopify(store_domain: str, admin_token: str, token_manager=None) -
         session, store_domain, admin_token, _COLLECTIONS_QUERY, "collections",
         token_manager=token_manager,
     )
-    categories = [_normalise_collection(c, i) for i, c in enumerate(raw_collections)]
+    categories = [_normalise_collection(c, i) for i, c in enumerate(raw_collections)
+                  if not is_hidden_collection(c.get("handle"))]
 
     # 3. Products (with embedded variants, options, tags, collections)
     logger.info("ShopifyFetcher: fetching products…")
