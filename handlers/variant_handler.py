@@ -183,6 +183,7 @@ def handle_variant_selection(
                         admin_token=_sl._get_shopify_token(),
                         product_gid=_var_product_id,
                         token_manager=_sl._token_manager,
+                        storefront_url=getattr(_sl, "storefront_url", ""),
                     )
             except Exception as _live_err:
                 logger.error(

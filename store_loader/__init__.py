@@ -143,6 +143,9 @@ class StoreLoader(StoreQueryMixin):
         self.category_by_key: Dict[str, CatalogCategory] = {}
         self.tag_by_key: Dict[str, CatalogTag] = {}
         self.currency_symbol: str = "$"
+        # Shopify: the store's primary domain, read at each catalog load; links
+        # shoppers open use it (storefront_base()). "" until the first load.
+        self.storefront_url: str = ""
 
         # State
         self._lock = threading.Lock()
@@ -172,6 +175,12 @@ class StoreLoader(StoreQueryMixin):
         return self._config.shopify_admin_token
 
     # ─── Loading orchestration ───
+
+    def storefront_base(self) -> str:
+        """Base URL for Shopify links shoppers open: the primary domain once
+        the catalog has loaded, else the install domain."""
+        from store_loader.shopify_fetcher import link_base
+        return link_base(self.shopify_domain, self.storefront_url)
 
     def load_all(self):
         """Load store data from the configured backend.
@@ -240,6 +249,8 @@ class StoreLoader(StoreQueryMixin):
             # lists and the indexes derived from them are staged and swapped in
             # one update, so a reader sees the old catalog or the new one and
             # never a mix of the two.
+            if self.ecommerce_backend == "shopify" and data.get("storefront_url"):
+                self.storefront_url = data["storefront_url"]
             build_all_lookups(self, raw={
                 "categories":              data["categories"],
                 "tags":                    data["tags"],

@@ -813,7 +813,7 @@ def _build_or_group_breakdown(raw_products: list, filter_tree: dict,
 # Result normalisation  (GraphQL → Woo-shaped dicts chat.py expects)
 # ══════════════════════════════════════════════════════════════
 
-def _to_woo_shape(gql_product: dict, domain: str) -> dict:
+def _to_woo_shape(gql_product: dict, link_base: str) -> dict:
     """
     Convert a _normalize()-shaped GraphQL product into the Woo-shaped dict
     that format_product() / format_variation() in formatters.py expects.
@@ -863,7 +863,8 @@ def _to_woo_shape(gql_product: dict, domain: str) -> dict:
         "sale_price":    "",
         "in_stock":      any_in_stock,
         "stock_status":  "instock" if any_in_stock else "outofstock",
-        "permalink":     f"https://{domain}/products/{gql_product['handle']}",
+        # link_base: the store's primary domain (StoreLoader.storefront_base()).
+        "permalink":     f"{link_base}/products/{gql_product['handle']}",
         "categories": [
             {"id": i + 1, "name": c["title"], "slug": c["handle"]}
             for i, c in enumerate(gql_product.get("collections", []))
@@ -1083,7 +1084,7 @@ class ShopifyGraphQLExecutor:
             logger.warning(f"[ShopifyGQL] or_group_breakdown failed: {exc}")
 
         # ── Convert to Woo-shaped dicts ───────────────────────
-        woo_products = [_to_woo_shape(p, domain) for p in filtered]
+        woo_products = [_to_woo_shape(p, self._link_base()) for p in filtered]
 
         # ── Paginate ──────────────────────────────────────────
         total  = len(woo_products)
@@ -1158,6 +1159,13 @@ class ShopifyGraphQLExecutor:
         logger.warning(f"ShopifyGraphQLExecutor: no GID found for slug '{slug}', using slug as-is")
         return _to_gid(slug)
 
+    def _link_base(self) -> str:
+        """Product links: the primary domain, else the install domain."""
+        base = getattr(self._loader, "storefront_base", None)
+        if callable(base):
+            return base()
+        return f"https://{self._loader.shopify_domain}"
+
     def _fetch_by_ids(self, ids: list, page: int, per_page: int, token: str, domain: str) -> dict:
         """
         Fetch specific products by Shopify GID or synthetic numeric id.
@@ -1186,7 +1194,7 @@ class ShopifyGraphQLExecutor:
             result  = _fetch_products(f"id:{numeric}", token, domain, max_fetch=1)
             raw.extend(result)
 
-        woo_products = [_to_woo_shape(p, domain) for p in raw]
+        woo_products = [_to_woo_shape(p, self._link_base()) for p in raw]
         total  = len(woo_products)
         pages  = max(1, -(-total // per_page)) if total else 0
         start  = (page - 1) * per_page

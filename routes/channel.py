@@ -195,6 +195,18 @@ def _bind_resident_loader(tenant) -> None:
 # context_data and handed to the store in a cart link: a Shopify cart
 # permalink, or the WooCommerce plugin's cart link (plugin 1.0.18+).
 
+def _shopify_base(tenant) -> str:
+    """The Shopify store's primary domain from its loaded catalog (the loader
+    bound by _bind_resident_loader), else the install domain."""
+    loader = getattr(g, "store_loader", None)
+    if loader is not None and str(getattr(loader, "tenant_id", "")) == str(tenant.tenant_id):
+        base = getattr(loader, "storefront_base", None)
+        if callable(base) and base():
+            return base()
+    domain = str(tenant.shopify_domain or "").strip().strip("/")
+    return f"https://{domain}" if domain else ""
+
+
 def _store_url(tenant) -> str:
     """Storefront base URL for the cart buttons; "" when the store has none
     (a WooCommerce store whose plugin doesn't build carts from links)."""
@@ -202,8 +214,7 @@ def _store_url(tenant) -> str:
         return cart_mod.woo_cart_base(tenant)
     if (tenant.ecommerce_backend or "") != "shopify":
         return ""
-    domain = str(tenant.shopify_domain or "").strip().strip("/")
-    return f"https://{domain}" if domain else ""
+    return _shopify_base(tenant)
 
 
 def _sync_cart(session_id: uuid.UUID, actions, platform: str = "shopify"):
@@ -262,8 +273,10 @@ def _support_url(tenant) -> str:
     url = str((tenant.features or {}).get("support_url") or "").strip()
     if url.lower().startswith(("https://", "http://")):
         return url
-    domain = str(tenant.shopify_domain or "").strip().strip("/")
-    return f"https://{domain}/pages/contact" if domain else ""
+    if not str(tenant.shopify_domain or "").strip():
+        return ""
+    base = _shopify_base(tenant)
+    return f"{base}/pages/contact" if base else ""
 
 
 def _in_chat_handoff(data: dict, channel: str, connection, tenant) -> dict:

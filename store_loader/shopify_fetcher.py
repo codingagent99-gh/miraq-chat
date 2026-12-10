@@ -139,6 +139,7 @@ query Shop {
   shop {
     name
     currencyCode
+    primaryDomain { url }
   }
 }
 """
@@ -436,8 +437,31 @@ def _normalise_collection(c: dict, idx: int) -> dict:
     }
 
 
-def _normalise_product(p: dict, idx: int, store_domain: str = "") -> dict:
-    """Shopify product → Woo-shaped product dict consumed by lookup_builder."""
+def link_base(store_domain: str = "", storefront_url: str = "") -> str:
+    """
+    Base URL for links shoppers open: the store's primary domain (Settings →
+    Domains in Shopify, e.g. https://www.tiles.com or the renamed
+    https://new-name.myshopify.com), else the domain the app was installed
+    on. Links on the install domain still work but go through Shopify's
+    redirect. The install domain stays the store's identity for API calls.
+    """
+    url = str(storefront_url or "").strip().rstrip("/")
+    if url.lower().startswith("https://"):
+        return url
+    domain = str(store_domain or "").strip().strip("/")
+    return f"https://{domain}" if domain else ""
+
+
+def _primary_domain_url(shop: dict) -> str:
+    """shop.primaryDomain.url, "" when missing or not https."""
+    url = str(((shop or {}).get("primaryDomain") or {}).get("url") or "").strip().rstrip("/")
+    return url if url.lower().startswith("https://") else ""
+
+
+def _normalise_product(p: dict, idx: int, store_domain: str = "", storefront_url: str = "") -> dict:
+    """Shopify product → Woo-shaped product dict consumed by lookup_builder.
+
+    ``storefront_url``: the primary domain for the product link (link_base())."""
     variants = [edge["node"] for edge in (p.get("variants") or {}).get("edges", [])]
     images   = [edge["node"] for edge in (p.get("images")   or {}).get("edges", [])]
     cat_edges = (p.get("collections") or {}).get("edges", [])
@@ -521,7 +545,7 @@ def _normalise_product(p: dict, idx: int, store_domain: str = "") -> dict:
         # so those were shown as out of stock (and left out of "What's new").
         "stock_status":  "instock" if _product_available else "outofstock",
         "in_stock":      _product_available,
-        "permalink":     f"https://{store_domain}/products/{p.get('handle','')}",
+        "permalink":     f"{link_base(store_domain, storefront_url)}/products/{p.get('handle','')}",
         # Same key WooCommerce's REST product carries, so the "What's new"
         # index (lookup_builder.build_newest_index) reads one field for both
         # backends. publishedAt first: it is when shoppers could first see the
@@ -684,7 +708,8 @@ query Product($id: ID!) {
 
 
 def fetch_single_product(
-    store_domain: str, admin_token: str, product_gid: str, token_manager=None
+    store_domain: str, admin_token: str, product_gid: str, token_manager=None,
+    storefront_url: str = "",
 ) -> Optional[dict]:
     """
     Fetch one Shopify product by GID and return it in the same Woo-shaped dict
@@ -715,7 +740,8 @@ def fetch_single_product(
         raw = _complete_variants(
             session, store_domain, admin_token, raw, token_manager=token_manager,
         )
-        normalised = _normalise_product(raw, idx=0, store_domain=store_domain)
+        normalised = _normalise_product(raw, idx=0, store_domain=store_domain,
+                                        storefront_url=storefront_url)
         logger.info(
             f"ShopifyFetcher.fetch_single_product: fetched '{normalised.get('name')}' "
             f"with {len(normalised.get('variations', []))} variations"
@@ -752,6 +778,7 @@ def load_from_shopify(store_domain: str, admin_token: str, token_manager=None) -
             "attribute_terms":    dict[int, list],
             "currency_symbol":    str,
             "expected_product_count": int,
+            "storefront_url":     str,           # primary domain; "" if Shopify gave none
         }
     """
     logger.info(f"ShopifyFetcher: 🛍️  Fetching catalog from {store_domain}")
@@ -761,6 +788,10 @@ def load_from_shopify(store_domain: str, admin_token: str, token_manager=None) -
     # 1. Shop / currency
     shop_data = _gql(session, store_domain, admin_token, _SHOP_QUERY, token_manager=token_manager)
     currency_code = (shop_data.get("shop") or {}).get("currencyCode", "USD")
+    # Product links use the primary domain, not the install domain (link_base()).
+    storefront_url = _primary_domain_url(shop_data.get("shop"))
+    if storefront_url and storefront_url != f"https://{store_domain}":
+        logger.info(f"ShopifyFetcher: product links use the primary domain {storefront_url}")
     currency_symbol = {
         "USD": "$", "EUR": "€", "GBP": "£", "INR": "₹",
         "CAD": "C$", "AUD": "A$", "JPY": "¥",
@@ -784,7 +815,8 @@ def load_from_shopify(store_domain: str, admin_token: str, token_manager=None) -
         _complete_variants(session, store_domain, admin_token, p, token_manager=token_manager)
         for p in raw_products
     ]
-    products = [_normalise_product(p, i, store_domain=store_domain) for i, p in enumerate(raw_products)]
+    products = [_normalise_product(p, i, store_domain=store_domain, storefront_url=storefront_url)
+                for i, p in enumerate(raw_products)]
 
     # 4. Aggregate attributes + tags from products
     all_attributes_raw = _aggregate_attributes(products)
@@ -808,4 +840,5 @@ def load_from_shopify(store_domain: str, admin_token: str, token_manager=None) -
         "attribute_terms":    attribute_terms,
         "currency_symbol":    currency_symbol,
         "expected_product_count": len(products),
+        "storefront_url":     storefront_url,
     }

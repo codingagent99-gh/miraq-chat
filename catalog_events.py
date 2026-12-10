@@ -162,6 +162,7 @@ def _apply_batch(app, tenant_id: str, changes: dict) -> None:
             product = fetch_single_product(
                 loader.shopify_domain, loader._get_shopify_token(), gid,
                 token_manager=loader._token_manager,
+                storefront_url=getattr(loader, "storefront_url", ""),
             )
             if product is None:
                 # Network error or product gone. Keep what we have; the
