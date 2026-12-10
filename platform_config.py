@@ -21,10 +21,16 @@ the same remedy: one module owns the decision, everything else imports it.
 
 Import ECOMMERCE_BACKEND from here. Do not call os.getenv for it anywhere else.
 
-DEPLOYMENT NOTE — BREAKING: the value must now be set EXPLICITLY in every
-environment, including local. There is deliberately no default; an unset or
-unrecognised value raises at import time rather than resolving to WooCommerce
-behind your back.
+MULTI-STORE (Dec 2026): the platform is per store, not per deployment. Every
+request resolves it from its own tenant row (current_backend() below), and
+each store's catalog loader uses its own TenantConfig. So ECOMMERCE_BACKEND
+in .env is now OPTIONAL:
+  * unset          the deployment has no default platform. current_backend()
+                   with no store bound raises instead of guessing, so nothing
+                   can silently run against the wrong platform.
+  * set            still validated: an unrecognised value (a typo) raises at
+                   import time. It is then only the fallback for code that has
+                   no store bound, as before.
 """
 
 import os
@@ -36,21 +42,16 @@ VALID_ECOMMERCE_BACKENDS = frozenset({"woocommerce", "shopify"})
 
 _raw_backend = os.getenv("ECOMMERCE_BACKEND")
 
-if _raw_backend is None or not _raw_backend.strip():
-    raise RuntimeError(
-        "ECOMMERCE_BACKEND is not set. It must be one of: "
-        + ", ".join(sorted(VALID_ECOMMERCE_BACKENDS))
-        + ". There is deliberately no default -- defaulting to WooCommerce let "
-        "a Shopify deployment silently serve a WooCommerce catalogue with every "
-        "platform guard disabled. Set it in .env for every environment."
-    )
+# The deployment-wide fallback, or None when .env doesn't set one (see the
+# module docstring). Never a silent "woocommerce": guessing let a Shopify
+# store be served a WooCommerce catalogue with every platform guard down.
+ECOMMERCE_BACKEND = _raw_backend.strip().lower() if _raw_backend and _raw_backend.strip() else None
 
-ECOMMERCE_BACKEND = _raw_backend.strip().lower()
-
-if ECOMMERCE_BACKEND not in VALID_ECOMMERCE_BACKENDS:
+if ECOMMERCE_BACKEND is not None and ECOMMERCE_BACKEND not in VALID_ECOMMERCE_BACKENDS:
     raise RuntimeError(
         f"ECOMMERCE_BACKEND={_raw_backend!r} is not a recognised backend. "
-        "Valid values: " + ", ".join(sorted(VALID_ECOMMERCE_BACKENDS)) + "."
+        "Valid values: " + ", ".join(sorted(VALID_ECOMMERCE_BACKENDS))
+        + ". Or remove it: the platform comes from each store's tenant row."
     )
 
 # Convenience aliases, so call sites read as intent rather than string compare.
@@ -69,8 +70,11 @@ def current_backend() -> str:
                                 rather than silently becoming WooCommerce).
       2. g.store_loader       — its TenantConfig.ecommerce_backend, for code
                                 paths that bound a loader without the flag.
-      3. ECOMMERCE_BACKEND    — process default, for startup and background
-                                threads that have no tenant context at all.
+      3. ECOMMERCE_BACKEND    — optional deployment fallback from .env, for
+                                code that has no tenant context at all.
+
+    With no store bound and no ECOMMERCE_BACKEND, raises RuntimeError rather
+    than guessing a platform.
     """
     override = None
     loader = None
@@ -96,6 +100,13 @@ def current_backend() -> str:
         if value in VALID_ECOMMERCE_BACKENDS:
             return value
 
+    if ECOMMERCE_BACKEND is None:
+        raise RuntimeError(
+            "current_backend(): no store is bound to this request, so its "
+            "platform is unknown, and ECOMMERCE_BACKEND is not set as a "
+            "fallback. Bind the tenant first (store_registry.bind_tenant_db / "
+            "a tenant-scoped request) instead of guessing."
+        )
     return ECOMMERCE_BACKEND
 
 

@@ -38,8 +38,8 @@ class DynamicEndpointsRouter:
             # Previously this defaulted to the WooCommerce backend on any
             # unknown name, so a misconfigured deployment issued real HTTP
             # calls against an unrelated store instead of failing. Raise
-            # instead: platform_config already guarantees the deployment
-            # constant is valid, so reaching here means a genuine bug.
+            # instead: current_backend() only returns a validated platform
+            # (or raises), so reaching here means a genuine bug.
             if target_backend is None:
                 raise RuntimeError(
                     f"No e-commerce backend registered for {backend_name!r} "

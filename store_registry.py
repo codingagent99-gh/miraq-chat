@@ -19,6 +19,7 @@ get_store_loader() returns g.store_loader within a request, else None
 
 from __future__ import annotations
 import os
+import re
 from datetime import datetime, timezone
 from flask import g, request, jsonify
 
@@ -336,6 +337,15 @@ def _refuse_channel_session():
     return None
 
 
+# Let through while a store is still being set up (status "warming"), which
+# answers 503 to everything else: the plugin's "chat sign-in supported" report
+# only sets a flag on the control-plane tenant row (routes/webhook_routes.py)
+# and needs neither the catalog nor the store's database. Refused, it left the
+# Sign in button off for an hour after every new install (the plugin waits an
+# hour before retrying).
+_ALLOWED_WHILE_WARMING = re.compile(r"^/webhooks/woocommerce/[^/]+/channel-sign-in$")
+
+
 def register_before_request(app) -> None:
     @app.before_request
     def _resolve_tenant():
@@ -379,6 +389,13 @@ def register_before_request(app) -> None:
             tenant.license_expires_at = None
             db.session.commit()
             logger.info(f"Tenant license expired — downgraded to free | license_id={license_id!r}")
+
+        if tenant.status == "warming" and request.method == "POST" and _ALLOWED_WHILE_WARMING.match(path):
+            # The tenant row only: no loader, no tenant DB (both still building).
+            g.tenant = tenant
+            g.tenant_features = dict(tenant.features or {})
+            g.ecommerce_backend = tenant.ecommerce_backend
+            return None
 
         if tenant.status == "warming":
             return jsonify({
