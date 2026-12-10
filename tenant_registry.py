@@ -195,7 +195,9 @@ class TenantRegistry:
     # ── the Phase-4 rehydrate ─────────────────────────────────────────────────
 
     def _rehydrate(self, tenant_row) -> StoreLoader:
-        from tenant_snapshot_store import snapshot_store, apply_snapshot_to_loader, loader_to_snapshot_dict
+        from tenant_snapshot_store import (
+            snapshot_store, apply_snapshot_to_loader, loader_to_snapshot_dict, snapshot_is_current,
+        )
 
         logger.info(f"TenantRegistry: _rehydrate started | tenant={tenant_row.license_id} | backend={tenant_row.ecommerce_backend}")
 
@@ -272,6 +274,11 @@ class TenantRegistry:
 
         logger.info(f"TenantRegistry: checking snapshot | tenant={tenant_row.license_id}")
         snapshot = snapshot_store.load(str(tenant_row.tenant_id))
+        outdated = None
+        if snapshot is not None and not snapshot_is_current(snapshot, config.ecommerce_backend):
+            logger.info(f"TenantRegistry: snapshot predates primary-domain links — loading live once | "
+                        f"tenant={tenant_row.license_id}")
+            outdated, snapshot = snapshot, None
 
         if snapshot is not None:
             logger.info(f"TenantRegistry: snapshot found — applying | tenant={tenant_row.license_id} | products={len(snapshot.get('products', []))}")
@@ -287,7 +294,16 @@ class TenantRegistry:
                 f"degraded={loader._degraded} | products={len(loader.products)} | "
                 f"categories={len(loader.categories)}"
             )
-            if loader._degraded:
+            if loader._degraded and outdated is not None:
+                # The live load failed: serve the old snapshot (install-domain
+                # links) rather than no catalog. The next refresh tries again.
+                logger.warning(
+                    f"TenantRegistry: live fetch failed — using the older snapshot | "
+                    f"tenant={tenant_row.license_id} | reasons={loader._degraded_reasons}"
+                )
+                apply_snapshot_to_loader(loader, outdated)
+                loader._snapshot_mtime = snapshot_store.mtime(str(tenant_row.tenant_id))
+            elif loader._degraded:
                 logger.warning(
                     f"TenantRegistry: loader degraded after live fetch | tenant={tenant_row.license_id} | "
                     f"reasons={loader._degraded_reasons}"

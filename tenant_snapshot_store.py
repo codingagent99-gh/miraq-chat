@@ -157,7 +157,19 @@ def loader_to_snapshot_dict(loader) -> dict:
         "all_attributes_raw": loader.all_attributes_raw,
         "currency_symbol": loader.currency_symbol,
         "expected_product_count": loader._expected_product_count,
+        # Shopify: the primary domain the product links were built on.
+        "storefront_url": getattr(loader, "storefront_url", "") or "",
     }
+
+
+def snapshot_is_current(snapshot: dict, ecommerce_backend: str) -> bool:
+    """False for a Shopify snapshot saved before product links moved to the
+    store's primary domain (it has no "storefront_url" key): its links are on
+    the install domain, so the store is loaded live once instead, and the
+    snapshot saved then replaces it."""
+    if (ecommerce_backend or "") == "shopify" and "storefront_url" not in (snapshot or {}):
+        return False
+    return True
 
 
 def apply_snapshot_to_loader(loader, snapshot: dict) -> None:
@@ -171,6 +183,9 @@ def apply_snapshot_to_loader(loader, snapshot: dict) -> None:
         "currency_symbol":         snapshot.get("currency_symbol", "$"),
         "_expected_product_count": snapshot.get("expected_product_count"),
     }
+
+    if snapshot.get("storefront_url"):
+        loader.storefront_url = snapshot["storefront_url"]
 
     from store_loader.lookup_builder import build_all_lookups
     build_all_lookups(loader, raw=raw)
