@@ -187,25 +187,31 @@ def _bind_resident_loader(tenant) -> None:
     g.store_loader = dict(registry.resident_loaders()).get(str(tenant.tenant_id))
 
 
-# ── Shopify cart buttons ─────────────────────────────────────────────────────
+# ── Cart buttons ─────────────────────────────────────────────────────────────
 # The widget's cart actions run in a browser cart a channel user does not have
 # (see channels/cart.py), so the lines are kept in the conversation's
-# context_data and handed to Shopify in a cart link.
+# context_data and handed to the store in a cart link: a Shopify cart
+# permalink, or the WooCommerce plugin's cart link (plugin 1.0.18+).
 
 def _store_url(tenant) -> str:
-    """Storefront base URL for Shopify tenants; "" otherwise (no cart buttons)."""
+    """Storefront base URL for the cart buttons; "" when the store has none
+    (a WooCommerce store whose plugin doesn't build carts from links)."""
+    if (tenant.ecommerce_backend or "") == "woocommerce":
+        return cart_mod.woo_cart_base(tenant)
     if (tenant.ecommerce_backend or "") != "shopify":
         return ""
     domain = str(tenant.shopify_domain or "").strip().strip("/")
     return f"https://{domain}" if domain else ""
 
 
-def _sync_cart(session_id: uuid.UUID, actions):
+def _sync_cart(session_id: uuid.UUID, actions, platform: str = "shopify"):
     """
-    Record this turn's SHOPIFY_ADD_TO_CART actions and return the shopper's
-    ChannelCart, or None when it cannot be read or saved (the renderer then
-    ignores cart actions rather than send a link for the wrong items).
+    Record this turn's add-to-cart actions (SHOPIFY_ADD_TO_CART, or
+    WooCommerce's ADD_TO_CART) and return the shopper's ChannelCart, or None
+    when it cannot be read or saved (the renderer then ignores cart actions
+    rather than send a link for the wrong items).
     """
+    woo = platform == "woocommerce"
     try:
         conv = db.session.get(Conversation, session_id)
         if conv is None:
@@ -213,8 +219,9 @@ def _sync_cart(session_id: uuid.UUID, actions):
         # The inner turn committed from its own session; drop our stale copy.
         db.session.refresh(conv)
         ctx = dict(conv.context_data or {})
-        lines = cart_mod.normalize(ctx.get(cart_mod.CART_CONTEXT_KEY))
-        changed, rejected = cart_mod.add_lines(lines, actions)
+        raw = ctx.get(cart_mod.CART_CONTEXT_KEY)
+        lines = cart_mod.normalize_woo(raw) if woo else cart_mod.normalize(raw)
+        changed, rejected = (cart_mod.add_woo_lines if woo else cart_mod.add_lines)(lines, actions)
         if changed:
             conv.context_data = {**ctx, cart_mod.CART_CONTEXT_KEY: lines}
             flag_modified(conv, "context_data")
@@ -483,7 +490,8 @@ def _channel_chat():
 
     _bind_resident_loader(tenant)
     store_url = _store_url(tenant)
-    cart = _sync_cart(session_id, data.get("actions")) if store_url and status < 400 else None
+    platform = tenant.ecommerce_backend or "shopify"
+    cart = _sync_cart(session_id, data.get("actions"), platform) if store_url and status < 400 else None
     # Instagram, Shopify: each listed order also gets a View order card that
     # opens it in the customer's Shopify account.
     order_url_base = ""
@@ -492,7 +500,7 @@ def _channel_chat():
         order_url_base = channel_link.account_orders_base(tenant.shopify_domain)
     turn = build_turn(data, max_products=CHANNEL_MAX_PRODUCT_CARDS,
                       store_url=store_url, cart=cart, session_id=str(session_id),
-                      order_url_base=order_url_base)
+                      order_url_base=order_url_base, platform=platform)
     messages = RENDERERS[channel](turn, user_id)
 
     elapsed = round((time.time() - start_time) * 1000)

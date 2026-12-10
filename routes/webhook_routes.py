@@ -43,11 +43,13 @@ POST /webhooks/woocommerce/<license_id>/instagram-disconnect
     "instagram-disconnect".
 
 POST /webhooks/woocommerce/<license_id>/channel-sign-in
-    The plugin (1.0.17+) reports once, after it is installed or updated, that
-    it serves the shopper sign-in page for Instagram/WhatsApp chats. Sets
-    tenants.features["channel_sign_in"], which turns on the chat's Sign in
-    button for this store (channel_link.sign_in_available). Signed with
-    purpose "channel-sign-in".
+    The plugin (1.0.17+) reports once per version, after it is installed or
+    updated, what it serves for Instagram/WhatsApp chats: body
+    {"version", "supports": [...]}. "channel_sign_in" is the shopper sign-in
+    page (turns on the chat's Sign in button, channel_link.sign_in_available);
+    "channel_cart" (1.0.18+) is the cart link that reorder and the cart
+    buttons open (channels/cart.py). 1.0.17 sends no "supports": sign-in only.
+    Each sets tenants.features[<name>]. Signed with purpose "channel-sign-in".
 
 POST /webhooks/woocommerce/<license_id>/channel-link
     The plugin's sign-in page, after the shopper chose "Link this chat":
@@ -348,13 +350,19 @@ def woocommerce_channel_sign_in(license_id):
     if err:
         return err
     from sqlalchemy.orm.attributes import flag_modified
+    body = request.get_json(silent=True)
+    supports = body.get("supports") if isinstance(body, dict) else None
+    known = ("channel_sign_in", "channel_cart")
+    wanted = ({name: name in supports for name in known} if isinstance(supports, list)
+              else {"channel_sign_in": True})
     features = dict(tenant_row.features or {})
-    if features.get("channel_sign_in") is not True:
-        features["channel_sign_in"] = True
+    changed = {k: v for k, v in wanted.items() if bool(features.get(k)) != v}
+    if changed:
+        features.update(changed)
         tenant_row.features = features
         flag_modified(tenant_row, "features")
         db.session.commit()
-        logger.info(f"ChannelSignIn: chat sign-in turned on | tenant={license_id}")
+        logger.info(f"ChannelSignIn: chat features {changed} | tenant={license_id}")
     return jsonify({"success": True}), 200
 
 

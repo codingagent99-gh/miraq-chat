@@ -191,9 +191,19 @@ def _start_page_store_name(tenant, channel: str) -> str:
 
 # Next steps offered with the signed-in message; the webhook service numbers them.
 SIGNED_IN_OPTIONS = ("Show me my recent orders", "Reorder my last order", "Track my order")
+REORDER_OPTION = "Reorder my last order"
 
 
-def _send_signed_in_message(connection, link, channel_user_id: str) -> bool:
+def _signed_in_options(tenant) -> list:
+    """SIGNED_IN_OPTIONS, without reorder for a WooCommerce store whose plugin
+    can't build a cart from a link (before 1.0.18)."""
+    from channels.cart import woo_cart_base
+    if (tenant.ecommerce_backend or "") == "woocommerce" and not woo_cart_base(tenant):
+        return [o for o in SIGNED_IN_OPTIONS if o != REORDER_OPTION]
+    return list(SIGNED_IN_OPTIONS)
+
+
+def _send_signed_in_message(connection, link, channel_user_id: str, options=SIGNED_IN_OPTIONS) -> bool:
     """
     Tell the shopper in the Instagram chat that they're signed in, with the
     numbered next-step options. Sent through the Instagram webhook service
@@ -227,7 +237,7 @@ def _send_signed_in_message(connection, link, channel_user_id: str) -> bool:
             json={
                 "channel_account_id": str(connection.external_account_id),
                 "recipient_id": str(channel_user_id),
-                "message": {"text": text, "quick_replies": list(SIGNED_IN_OPTIONS)},
+                "message": {"text": text, "quick_replies": list(options)},
             },
             headers={"X-MiraQ-Channel-Key": CHANNEL_API_KEY},
             # The webhook service looks up the Page token (up to ~15 s) before
@@ -344,7 +354,8 @@ def notify_signed_in(tenant, row, link) -> bool:
     """Instagram: send the "You're signed in" message in the chat. True if sent."""
     if row.channel != "instagram":
         return False
-    return _send_signed_in_message(_instagram_connection(tenant), link, row.channel_user_id)
+    return _send_signed_in_message(_instagram_connection(tenant), link, row.channel_user_id,
+                                   _signed_in_options(tenant))
 
 
 @channel_link_bp.route(cl.DONE_PATH, methods=["GET"])

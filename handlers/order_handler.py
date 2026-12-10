@@ -507,6 +507,12 @@ def _reorder_via_cart(intent, source_order, source_line_items, session_id, page,
     demands is NOT added: it is named in the reply instead, because adding it
     blind would either fail in the browser with nothing in our log or put the
     wrong variant in the cart.
+
+    A channel chat (Instagram, WhatsApp) has no browser cart. When the store's
+    plugin builds carts from links (channels/cart.py, plugin 1.0.18+), the same
+    lines go into its cart link instead and the shopper gets a "Review and pay
+    at checkout" button, as on Shopify. Otherwise the reply says reorder needs
+    the website.
     """
     from store_registry import get_store_loader
     from ecommerce.cart_actions import build_cart_add_action, UNRESOLVED_VARIANT
@@ -534,15 +540,21 @@ def _reorder_via_cart(intent, source_order, source_line_items, session_id, page,
             "pagination": default_pagination(page),
         }), 200
 
-    # A cart lives in a browser. A channel chat (Instagram, WhatsApp) has none,
-    # so the adds would go nowhere while the reply claimed otherwise.
+    # A cart lives in a browser. A channel chat (Instagram, WhatsApp) has none:
+    # without the plugin's cart link the adds would go nowhere while the reply
+    # claimed otherwise.
+    from flask import g
+    from channels import cart as cart_mod
+    channel_site = ""
     if current_identity().source == "channel":
-        logger.info(f"Step 3.5: Woo reorder from a channel — no browser cart | source_order={source_ref}")
-        return _reply(
-            "I can only put a reorder in your cart from the store's website. "
-            "Please open the store and ask me again there.",
-            ["Show my orders", "Browse products"],
-        )
+        channel_site = cart_mod.woo_cart_base(g.__dict__.get("tenant"))
+        if not channel_site:
+            logger.info(f"Step 3.5: Woo reorder from a channel — no browser cart | source_order={source_ref}")
+            return _reply(
+                "I can only put a reorder in your cart from the store's website. "
+                "Please open the store and ask me again there.",
+                ["Show my orders", "Browse products"],
+            )
 
     store_loader = get_store_loader()
     actions, added, failed = [], [], []
@@ -611,6 +623,9 @@ def _reorder_via_cart(intent, source_order, source_line_items, session_id, page,
             ["Show my orders", "Browse products", "Contact support"],
         )
 
+    if channel_site:
+        return _reorder_link_reply(_reply, actions, added, failed, source_ref, channel_site, cart_mod)
+
     bot_message = (
         f"🛒 **Reorder added to your cart** (items from order #{source_ref})\n\n"
         + "\n".join(added)
@@ -632,6 +647,35 @@ def _reorder_via_cart(intent, source_order, source_line_items, session_id, page,
         ["Checkout", "Show my orders", "Browse products"],
         actions=actions,
         extra={"reorder_source_order": source_ref, "reorder_mode": "cart"},
+    )
+
+
+def _reorder_link_reply(_reply, actions, added, failed, source_ref, site_url, cart_mod):
+    """Channel reorder, WooCommerce: the lines in one plugin cart link that opens checkout."""
+    lines = []
+    _, too_many = cart_mod.add_woo_lines(lines, actions)
+    url = cart_mod.woo_cart_url(site_url, lines, checkout=True)
+    if not url:
+        logger.warning(f"Step 3.5: Woo channel reorder link too long | source_order={source_ref} | lines={len(lines)}")
+        return _reply(
+            f"🔄 Order #{source_ref} has too many items to reorder from this chat. "
+            "Please reorder it on the store's website.",
+            ["Show my orders", "Browse products"],
+        )
+    bot_message = f"🛒 **Reorder ready** (items from order #{source_ref})\n\n" + "\n".join(added)
+    skipped = list(failed) + list(too_many)
+    if skipped:
+        bot_message += (
+            f"\n\nI couldn't include {', '.join(skipped)}. The options on that item "
+            "need to be picked again, so search for it and choose the one you want."
+        )
+    bot_message += f"\n\n{cart_mod.CHECKOUT_TEXT}"
+    logger.info(f"Step 3.5: Woo channel reorder → cart link | source_order={source_ref} | "
+                f"lines={len(lines)} | skipped={len(skipped)}")
+    return _reply(
+        bot_message,
+        ["Show my orders", "Browse products"],
+        extra={"reorder_source_order": source_ref, "reorder_mode": "link", "checkout_url": url},
     )
 
 

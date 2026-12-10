@@ -812,14 +812,33 @@ def generate_suggestions(
         suggestions.append("View my orders")
         
     elif intent in (Intent.LAST_ORDER, Intent.ORDER_HISTORY, Intent.ORDER_STATUS, Intent.ORDER_TRACKING):
-        suggestions.append("Reorder my last order")
-        suggestions.append("Show me my recent orders")
+        if _reorder_offered():
+            suggestions.append("Reorder my last order")
+        # An order list is already the recent orders.
+        if intent != Intent.ORDER_HISTORY:
+            suggestions.append("Show me my recent orders")
     elif intent == Intent.CATEGORY_LIST:
         if products:
             for cat in products[:3]:
                 suggestions.append(f"Show me {cat['name']}")
 
     return suggestions
+
+def _reorder_offered() -> bool:
+    """False only in an Instagram/WhatsApp chat with a WooCommerce store whose
+    plugin can't build a cart from a link (before 1.0.18): reorder there would
+    only say "use the website" (handlers/order_handler.py)."""
+    try:
+        from flask import g
+        from identity import current_identity
+        from platform_config import current_backend
+        from channels.cart import woo_cart_base
+        if current_identity().source != "channel" or current_backend() != "woocommerce":
+            return True
+        return bool(woo_cart_base(g.__dict__.get("tenant")))
+    except Exception:
+        return True
+
 
 def _resolve_user_placeholders(api_calls: List[WooAPICall], customer_id: int):
     """Replace CURRENT_USER_ID / CURRENT_USER placeholders in params and body."""

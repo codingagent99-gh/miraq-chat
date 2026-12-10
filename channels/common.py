@@ -435,11 +435,13 @@ def _short_channel_label(channel) -> str:
 
 def build_turn(data: dict, max_products: int, store_url: str = "",
                cart: Optional["cart_mod.ChannelCart"] = None,
-               session_id: str = "", order_url_base: str = "") -> ChannelTurn:
+               session_id: str = "", order_url_base: str = "",
+               platform: str = "shopify") -> ChannelTurn:
     """
-    store_url + cart switch on the Shopify cart buttons (channels/cart.py).
-    Either missing (WooCommerce store, cart state unavailable) leaves cart
-    actions ignored, exactly as before.
+    store_url + cart switch on the cart buttons (channels/cart.py): Shopify
+    cart permalinks, or for WooCommerce (platform="woocommerce") the plugin's
+    cart link. Either missing (cart state unavailable, a WooCommerce plugin
+    without cart links) leaves cart actions ignored, exactly as before.
 
     order_url_base ("https://shopify.com/<shop id>/account/orders/") adds a
     View order card per listed order; empty leaves orders as text only.
@@ -489,7 +491,8 @@ def build_turn(data: dict, max_products: int, store_url: str = "",
         bot_message = "\n".join(l for l in bot_message.split("\n") if doc_btn["url"] not in l)
         bot_message = re.sub(r"\n{3,}", "\n\n", bot_message).strip()
 
-    # Shopify reorder (handlers/order_handler.py): the checkout link becomes the
+    # Reorder (handlers/order_handler.py; Shopify, or WooCommerce through the
+    # plugin's cart link): the checkout link becomes the
     # same "Review and pay at checkout" button as a cart checkout, and its line
     # becomes the cart's checkout sentence ("Tap below to review …") — removing
     # only the link would leave "to review your order…" hanging.
@@ -509,7 +512,8 @@ def build_turn(data: dict, max_products: int, store_url: str = "",
             # Both "view cart" and "checkout" arrive as OPEN_CART_PANEL; the
             # intent tells them apart (the widget needs them identical).
             checkout = data.get("intent") == "checkout" or "OPEN_CHECKOUT_PANEL" in action_types
-            url = cart_mod.cart_url(store_url, cart.lines, checkout=checkout, session_id=session_id)
+            url = cart_mod.channel_cart_url(platform, store_url, cart.lines, checkout=checkout,
+                                            session_id=session_id)
             if url:
                 label, short = (("Review and pay at checkout", "Checkout") if checkout
                                 else ("Open your cart", "View cart"))
@@ -517,16 +521,19 @@ def build_turn(data: dict, max_products: int, store_url: str = "",
                 bot_message = (cart_mod.CHECKOUT_TEXT if checkout else
                                "Your cart:\n" + cart_mod.cart_summary(cart.lines) +
                                "\n\nTap below to open it.")
+            elif cart.lines:
+                bot_message = cart_mod.CART_TOO_LONG_TEXT
             else:
                 bot_message = cart_mod.EMPTY_CART_TEXT
             # "Clear cart" edits a browser cart this chat does not have.
             suggestion_texts = [s for s in suggestion_texts if str(s).strip().lower() != "clear cart"]
-        elif cart_mod.ADD_ACTION in action_types:
+        elif action_types & cart_mod.ADD_ACTIONS:
             # The add itself happens when the shopper opens the cart link.
             bot_message = cart_mod.added_text(data.get("actions")) or bot_message
             if cart.rejected:
                 bot_message += "\n" + cart_mod.CART_FULL_TEXT.format(
-                    max=cart_mod.MAX_LINES, names=", ".join(cart.rejected))
+                    max=cart_mod.WOO_MAX_LINES if platform == "woocommerce" else cart_mod.MAX_LINES,
+                    names=", ".join(cart.rejected))
 
     text = "\n\n".join(x for x in [bot_message] + extra_text if x)
     # A link that is also sent as a button would show twice; keep the button.
