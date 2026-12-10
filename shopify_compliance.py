@@ -248,7 +248,8 @@ def redact_shop(tenant) -> dict:
                                 .delete(synchronize_session=False))
         # Best effort: Meta stops sending the store's Instagram messages.
         from routes.instagram_connect import unsubscribe
-        for row in ChannelConnection.query.filter_by(tenant_id=tenant.tenant_id, channel="instagram").all():
+        # Instagram accounts and WhatsApp numbers (unsubscribe() handles both).
+        for row in ChannelConnection.query.filter_by(tenant_id=tenant.tenant_id).all():
             unsubscribe(row)
         done["channel_connections"] = (ChannelConnection.query
                                        .filter_by(tenant_id=tenant.tenant_id)

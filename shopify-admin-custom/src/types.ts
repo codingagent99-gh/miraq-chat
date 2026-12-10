@@ -41,6 +41,23 @@ export type InstagramStatus =
       connect_url: string;
     };
 
+/** whatsapp_connect.status(): "available" only when Embedded Signup is
+ *  configured on the backend (META_WHATSAPP_CONFIG_ID) and offered to this
+ *  store. connect_url opens MiraQ's own Embedded Signup page in a pop-up. */
+export type WhatsAppStatus =
+  | { available: false }
+  | {
+      available: true;
+      connected: boolean;
+      /** "+1 555 498 4435" (or the phone number ID if Meta gave no number). */
+      number: string | null;
+      /** The number's verified business name. */
+      name: string | null;
+      /** Meta rejected the saved token: replies can't be sent. */
+      needs_reconnect: boolean;
+      connect_url: string;
+    };
+
 /** Whether the chat app embed is switched on in the live theme. "unknown"
  *  when the theme couldn't be read (e.g. read_themes not yet approved). */
 export type WidgetState = "on" | "off" | "unknown";
@@ -96,6 +113,7 @@ export interface Status {
   embed_url: string;
   widget: WidgetState;
   instagram: InstagramStatus;
+  whatsapp: WhatsAppStatus;
   /** Store Info and Documents sections: custom-distribution apps only. */
   store_docs: { available: boolean };
   /** Human support (WhatsApp handoff) section: custom-distribution apps only for now. */

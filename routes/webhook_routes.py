@@ -42,6 +42,15 @@ POST /webhooks/woocommerce/<license_id>/instagram-disconnect
     "instagram-status", "instagram-start", "instagram-settings" and
     "instagram-disconnect".
 
+GET  /webhooks/woocommerce/<license_id>/whatsapp
+POST /webhooks/woocommerce/<license_id>/whatsapp-start
+POST /webhooks/woocommerce/<license_id>/whatsapp-disconnect
+    The plugin's WhatsApp tab (routes/whatsapp_connect.py): the store's
+    connected number; a link to the Embedded Signup pop-up, {"connect_url"};
+    and disconnecting (the WABA is unsubscribed first). Each answers with the
+    status. Signed with purposes "whatsapp-status", "whatsapp-start" and
+    "whatsapp-disconnect".
+
 POST /webhooks/woocommerce/<license_id>/channel-sign-in
     The plugin (1.0.17+) reports once per version, after it is installed or
     updated, what it serves for Instagram/WhatsApp chats: body
@@ -342,6 +351,41 @@ def woocommerce_instagram_disconnect(license_id):
     removed = instagram_connect.disconnect_store(tenant_row)  # unsubscribes the Page first
     logger.info(f"InstagramDisconnect: removed {removed} connection(s) | tenant={license_id}")
     return jsonify(instagram_connect.wp_status(tenant_row)), 200
+
+
+_WA_UNAVAILABLE = "WhatsApp isn't available for your store yet. Contact MiraQ support to turn it on."
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/whatsapp", methods=["GET"])
+def woocommerce_whatsapp_status(license_id):
+    tenant_row, err = _store_call(license_id, "whatsapp-status", "WhatsAppStatus")
+    if err:
+        return err
+    from routes import whatsapp_connect
+    return jsonify(whatsapp_connect.wp_status(tenant_row)), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/whatsapp-start", methods=["POST"])
+def woocommerce_whatsapp_start(license_id):
+    tenant_row, err = _store_call(license_id, "whatsapp-start", "WhatsAppStart")
+    if err:
+        return err
+    from routes import whatsapp_connect
+    if not whatsapp_connect.wp_status(tenant_row).get("available"):
+        return jsonify({"error": _WA_UNAVAILABLE}), 404
+    logger.info(f"WhatsAppStart: connect link issued | tenant={license_id}")
+    return jsonify({"connect_url": whatsapp_connect.wp_connect_url(tenant_row)}), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/whatsapp-disconnect", methods=["POST"])
+def woocommerce_whatsapp_disconnect(license_id):
+    tenant_row, err = _store_call(license_id, "whatsapp-disconnect", "WhatsAppDisconnect")
+    if err:
+        return err
+    from routes import whatsapp_connect
+    removed = whatsapp_connect.disconnect_store(tenant_row)  # unsubscribes the WABA first
+    logger.info(f"WhatsAppDisconnect: removed {removed} connection(s) | tenant={license_id}")
+    return jsonify(whatsapp_connect.wp_status(tenant_row)), 200
 
 
 @webhook_bp.route("/webhooks/woocommerce/<license_id>/channel-sign-in", methods=["POST"])

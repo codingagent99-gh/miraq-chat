@@ -24,6 +24,7 @@ export type Route =
   | { page: "website" }
   | { page: "instagram" }
   | { page: "whatsapp" }
+  | { page: "whatsapp-chat" }
   | { page: "knowledge" }
   | { page: "conversations" }
   | { page: "settings" }
@@ -35,6 +36,7 @@ export const PATHS = {
   website: "/channels/website",
   instagram: "/channels/instagram",
   whatsapp: "/channels/whatsapp",
+  "whatsapp-chat": "/channels/whatsapp-chat",
   knowledge: "/knowledge",
   conversations: "/conversations",
   settings: "/settings",

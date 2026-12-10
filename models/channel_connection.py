@@ -26,6 +26,12 @@ account (GET /channel-connections/token) to send replies, so each store
 replies from its own account. token_status turns "invalid" when Meta rejects
 the token; the admin then asks the merchant to reconnect.
 
+WhatsApp rows connected by the merchant through Embedded Signup
+(routes/whatsapp_connect.py) have login_type "embedded_signup", the business
+token (doesn't expire), business_account_id (the WhatsApp Business account,
+WABA) and phone_display. Rows linked by hand (POST /channel-connections) have
+none of these; the webhook service keeps its own token for those.
+
 `settings` holds the merchant's per-channel switches (DEFAULT_SETTINGS);
 /chat/channel honours them before running a turn.
 
@@ -86,8 +92,12 @@ class ChannelConnection(db.Model):
     access_token_encrypted = db.Column(db.Text,        nullable=True)
     token_status           = db.Column(db.String(20),  nullable=True)   # "ok" | "invalid"
     token_updated_at       = db.Column(db.DateTime(timezone=True), nullable=True)
-    login_type             = db.Column(db.String(20),  nullable=True)   # "facebook" | "instagram"
+    login_type             = db.Column(db.String(20),  nullable=True)   # "facebook" | "instagram" | "embedded_signup"
     token_expires_at       = db.Column(db.DateTime(timezone=True), nullable=True)
+    # WhatsApp (Embedded Signup): the WABA the number belongs to, and the
+    # number as WhatsApp shows it ("+91 98765 43210").
+    business_account_id    = db.Column(db.String(64),  nullable=True)
+    phone_display          = db.Column(db.String(64),  nullable=True)
 
     settings = db.Column(db.JSON, nullable=True)
 
@@ -132,11 +142,19 @@ class ChannelConnection(db.Model):
         self.token_updated_at = _now()
 
     @property
+    def is_embedded_signup(self) -> bool:
+        """A WhatsApp number the merchant connected through Embedded Signup."""
+        return self.channel == "whatsapp" and self.login_type == "embedded_signup"
+
+    @property
     def needs_reconnect(self) -> bool:
-        """Instagram can't reply: no token saved, Meta rejected it, or it expired."""
-        return self.channel == "instagram" and (
-            not self.access_token_encrypted or self.token_status == "invalid" or self.token_expired
-        )
+        """Can't reply: no token saved, Meta rejected it, or it expired.
+        Instagram rows, and WhatsApp rows from Embedded Signup (hand-linked
+        WhatsApp numbers use the webhook service's own token)."""
+        if self.channel == "instagram" or self.is_embedded_signup:
+            return (not self.access_token_encrypted or self.token_status == "invalid"
+                    or self.token_expired)
+        return False
 
     # ── Settings ──
 
@@ -161,7 +179,9 @@ class ChannelConnection(db.Model):
             "display_name": self.display_name,
             "page_id": self.page_id,
             "page_name": self.page_name,
-            "login_type": self.login_type or "facebook",
+            "login_type": self.login_type or ("facebook" if self.channel == "instagram" else None),
+            "business_account_id": self.business_account_id,
+            "phone_display": self.phone_display,
             "has_token": bool(self.access_token_encrypted),
             "token_status": self.token_status,
             "settings": self.get_settings(),
@@ -184,6 +204,8 @@ _ADDED_COLUMNS = (
     ("settings", "JSON"),
     ("login_type", "VARCHAR(20)"),                          # Dec 2026: Instagram Login
     ("token_expires_at", "TIMESTAMP WITH TIME ZONE"),
+    ("business_account_id", "VARCHAR(64)"),                 # Dec 2026: WhatsApp Embedded Signup
+    ("phone_display", "VARCHAR(64)"),
 )
 
 

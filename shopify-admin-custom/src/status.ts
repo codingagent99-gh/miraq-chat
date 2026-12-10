@@ -33,6 +33,15 @@ export function instagramBadge(status: Status): Badge | null {
   return { tone: "success", label: "Connected" };
 }
 
+/** null when WhatsApp connect isn't offered for this store. */
+export function whatsappBadge(status: Status): Badge | null {
+  const wa = status.whatsapp;
+  if (!wa.available) return null;
+  if (!wa.connected) return { tone: "neutral", label: "Not connected" };
+  if (wa.needs_reconnect) return { tone: "critical", label: "Needs attention" };
+  return { tone: "success", label: "Connected" };
+}
+
 export function catalogBadge(status: Status): Badge {
   switch (status.setup) {
     case "ready":

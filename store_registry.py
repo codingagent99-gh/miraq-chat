@@ -108,14 +108,15 @@ _OPTIONAL_TENANT_PATHS = {"/health", "/status"}
 # connect flow. Opened in the owner's browser from the app page, so there is
 # no licence header; each route authenticates with a signed owner token or
 # Facebook Login state carrying the shop (merchant_session.py) and touches
-# only control-plane rows (tenants, channel_connections).
+# only control-plane rows (tenants, channel_connections). /whatsapp/
+# (routes/whatsapp_connect.py) is the same for WhatsApp.
 # /shopify/app/ and /shopify/custom-assets/ are the custom apps' admin page
 # (routes/shopify_admin.py, TWO BUILDS OF THE PAGE): its inner pages
 # (/shopify/app/channels…) and its assets. Static, like "/shopify/app" and
 # /shopify/app-assets/ for the public page.
 _EXEMPT_PREFIXES = ("/static/", "/admin/translation/", "/admin/shopify-apps",
                     "/shopify/install/", "/shopify/auth/callback/",
-                    "/dev/shopify/", "/instagram/",
+                    "/dev/shopify/", "/instagram/", "/whatsapp/",
                     "/shopify/app-assets/", "/shopify/admin/",
                     "/shopify/app/", "/shopify/custom-assets/")
 

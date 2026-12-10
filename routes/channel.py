@@ -9,7 +9,9 @@ secret in X-MiraQ-Channel-Key (app_config.CHANNEL_API_KEY):
   GET    /channel-connections   list a store's connected accounts
   POST   /channel-connections   link a WhatsApp number / IG account to a store
   DELETE /channel-connections   unlink one
-  GET    /channel-connections/token          the Page token to reply with (Instagram)
+  GET    /channel-connections/token          the token to reply with (Instagram, and
+                                             WhatsApp numbers connected through
+                                             Embedded Signup)
   POST   /channel-connections/token-invalid  Meta rejected that token (error 190)
 
 INSTAGRAM SETTINGS
@@ -621,8 +623,8 @@ def delete_connection():
 def _token_row():
     channel = _norm_channel(request.values.get("channel"))
     account_id = str(request.values.get("external_account_id") or "").strip()
-    if channel != "instagram":
-        return None, _error(400, "INVALID_CHANNEL", "Tokens are kept for instagram only.")
+    if channel not in ("instagram", "whatsapp"):
+        return None, _error(400, "INVALID_CHANNEL", "Tokens are kept for instagram and whatsapp only.")
     if not account_id:
         return None, _error(400, "MISSING_ACCOUNT_ID", "external_account_id is required.")
     row = ChannelConnection.query.filter_by(channel=channel, external_account_id=account_id).first()
@@ -639,6 +641,11 @@ def connection_token():
           login_type "instagram": an Instagram Login token; send through
           graph.instagram.com; page_id is null.
           login_type "facebook": a Page token; send through graph.facebook.com.
+      200 (channel=whatsapp) {login_type: "embedded_signup", phone_number_id,
+          business_account_id, access_token, display_name}: the number's
+          business token; send through graph.facebook.com/<phone_number_id>/messages.
+          A number linked by hand has no token (409 NO_TOKEN): keep using the
+          service's own token for it.
       404 UNKNOWN_CHANNEL_ACCOUNT   not connected to any store
       403 STORE_INACTIVE            store uninstalled / inactive, or connection disabled
       409 TOKEN_INVALID             Meta rejected the token, or it expired; the merchant must reconnect
@@ -655,6 +662,16 @@ def connection_token():
     if row.token_status == "invalid" or row.token_expired:
         return _error(409, "TOKEN_INVALID", "Meta rejected this account's token, or it expired; the store must reconnect.")
     token = row.access_token
+    if row.channel == "whatsapp":
+        if not token or not row.is_embedded_signup:
+            return _error(409, "NO_TOKEN", "No token is saved for this number (linked by hand).")
+        resp = jsonify({"success": True, "channel": row.channel,
+                        "external_account_id": row.external_account_id,
+                        "login_type": row.login_type, "phone_number_id": row.external_account_id,
+                        "business_account_id": row.business_account_id,
+                        "access_token": token, "display_name": row.display_name})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp, 200
     # Facebook Login rows send through their Page; Instagram Login rows have none.
     if not token or not (row.page_id or row.is_instagram_login):
         return _error(409, "NO_TOKEN", "No token is saved for this account; the store must reconnect.")
@@ -683,12 +700,12 @@ def connection_token_invalid():
         channel=_norm_channel(body.get("channel")),
         external_account_id=str(body.get("external_account_id") or "").strip(),
     ).first()
-    if row is None or row.channel != "instagram":
+    if row is None or not (row.channel == "instagram" or row.is_embedded_signup):
         return _error(404, "UNKNOWN_CHANNEL_ACCOUNT", "This account is not connected to any store.")
     row.token_status = "invalid"
     db.session.commit()
     logger.warning(
         f"channel-connections: token marked invalid | tenant={row.tenant_id} | "
-        f"instagram:{row.external_account_id} | subcode={body.get('error_subcode')}"
+        f"{row.channel}:{row.external_account_id} | subcode={body.get('error_subcode')}"
     )
     return jsonify({"success": True})

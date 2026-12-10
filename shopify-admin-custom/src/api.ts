@@ -66,6 +66,10 @@ async function call<T>(path: string, method: "GET" | "POST", body?: unknown): Pr
 
 export const fetchStatus = () => call<Status>("admin/status", "GET");
 export const retrySetup = () => call<Status>("admin/retry", "POST");
+/** Remove the store's WhatsApp number; returns the fresh status. */
+export const disconnectWhatsApp = () =>
+  call<Status>("admin/whatsapp/disconnect", "POST");
+
 export const disconnectInstagram = () =>
   call<Status>("admin/instagram/disconnect", "POST");
 

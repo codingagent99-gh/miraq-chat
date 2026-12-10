@@ -281,14 +281,34 @@ def _page(title: str, body: str, status: int = 200):
     ), status
 
 
-def _back(shop: str) -> str:
+# WordPress pages: "Close this window" button. A browser lets a page close
+# itself only when a script opened it: plugin 1.0.19+ opens the connect in a
+# pop-up (window.open), so it closes; in a plain tab (older plugin, pop-up
+# blocked) the browser refuses, and the note says to close it by hand.
+_WP_CLOSE_SCRIPT = (
+    "<script>function miraqClose(){window.close();setTimeout(function(){"
+    "if(!window.closed){var n=document.getElementById('miraq-close-note');"
+    "if(n){n.textContent=\"Your browser didn't let this page close itself. "
+    "You can close this window now.\";}}},400);}</script>"
+)
+# Connected: a pop-up closes itself after a moment; the plugin's Instagram tab
+# then reloads and shows the account.
+_WP_AUTO_CLOSE_SCRIPT = (
+    "<script>setTimeout(function(){if(window.opener){window.close();}},2500);</script>"
+)
+
+
+def _back(shop: str, auto_close: bool = False) -> str:
     if _is_wp(shop):
-        # Opened in a new tab from the plugin's Instagram tab.
+        # Opened from the plugin's Instagram tab: a pop-up (1.0.19+) or a new tab.
         url = _wp_admin_url(shop)
-        text = "<p>You can close this tab and go back to MiraQ in your WordPress admin.</p>"
-        if not url:
-            return text
-        return text + f"<p><a class='btn secondary' href='{html.escape(url)}'>Back to MiraQ</a></p>"
+        text = ("<p id='miraq-close-note'>You can close this window and go back to MiraQ "
+                "in your WordPress admin.</p>")
+        buttons = "<button class='btn' type='button' onclick='miraqClose()'>Close this window</button>"
+        if url:
+            buttons += f" <a class='btn secondary' href='{html.escape(url)}'>Back to MiraQ</a>"
+        return (text + f"<p>{buttons}</p>" + _WP_CLOSE_SCRIPT
+                + (_WP_AUTO_CLOSE_SCRIPT if auto_close else ""))
     link = f"<a class='btn secondary' href='{html.escape(app_page_url(shop))}'>Back to MiraQ</a>"
     if is_embedded(app_for_shop(shop)):
         # Opened in a new tab from the embedded page, which refreshes itself
@@ -929,6 +949,10 @@ def unsubscribe(row) -> None:
     Rows without a token (added by hand, or saved before tokens were kept) are
     skipped. Never raises.
     """
+    if row.channel == "whatsapp":
+        from routes.whatsapp_connect import unsubscribe as unsubscribe_whatsapp
+        unsubscribe_whatsapp(row)
+        return
     if row.channel != _CHANNEL:
         return
     token = row.access_token
@@ -948,7 +972,8 @@ def unsubscribe(row) -> None:
 
 
 def remove_connections(rows) -> int:
-    """Unsubscribe each row's Page, then delete the rows. Caller commits."""
+    """Unsubscribe each row (Instagram account / Page, or WhatsApp WABA), then
+    delete the rows. Caller commits."""
     for row in rows:
         unsubscribe(row)
         db.session.delete(row)
@@ -1150,5 +1175,5 @@ def _render_connect(shop: str, status: str, label: str):
         "Instagram connected",
         f"<h1>✅ Instagram connected</h1><p><strong>{html.escape(label)}</strong> is now "
         "connected to your store. Customers who message it will get answers from MiraQ.</p>"
-        + _back(shop),
+        + _back(shop, auto_close=True),
     )

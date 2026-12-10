@@ -3,6 +3,7 @@ import {
   ApiError,
   SetupInProgress,
   disconnectInstagram,
+  disconnectWhatsApp,
   saveInstagramSettings,
   fetchStatus,
   retrySetup,
@@ -15,6 +16,7 @@ import HomePage from "./pages/HomePage";
 import ChannelsPage from "./pages/ChannelsPage";
 import WebsiteChatPage from "./pages/WebsiteChatPage";
 import InstagramPage from "./pages/InstagramPage";
+import WhatsAppChatPage from "./pages/WhatsAppChatPage";
 import WhatsAppPage from "./pages/WhatsAppPage";
 import KnowledgePage from "./pages/KnowledgePage";
 import ConversationsPage from "./pages/ConversationsPage";
@@ -211,6 +213,18 @@ export default function App() {
             );
           }}
           onStatus={showStatus}
+          onRefresh={refresh}
+        />
+      );
+      break;
+    case "whatsapp-chat":
+      page = (
+        <WhatsAppChatPage
+          status={status}
+          working={working}
+          onDisconnect={() => {
+            void act(disconnectWhatsApp, "WhatsApp disconnected");
+          }}
           onRefresh={refresh}
         />
       );

@@ -20,6 +20,7 @@ the store and the app:
     POST /shopify/admin/instagram/settings      AI replies on/off, text only
     GET  /shopify/admin/instagram/attempt       outcome of a connect started here
     POST /shopify/admin/instagram/choose        choose one of several accounts
+    POST /shopify/admin/whatsapp/disconnect     remove the WhatsApp number
     GET  /shopify/admin/conversations           recent shopper chats (read-only)
     GET  /shopify/admin/conversations/<id>      one chat's transcript
     GET  /shopify/admin/support                 human support (WhatsApp) settings
@@ -93,6 +94,7 @@ from chat_logger import get_logger
 from models import db, ChannelConnection, Conversation, Message, Tenant
 from models.shopify_token import ShopifyToken
 from routes import instagram_connect
+from routes import whatsapp_connect
 from routes.shopify_oauth import (
     missing_scopes,
     provision_tenant,
@@ -475,6 +477,9 @@ def _status_payload(shop: str, app):
         ),
         "widget": _widget_state(shop),
         "instagram": _instagram(shop, tenant),
+        # Embedded Signup runs on MiraQ's own page, opened in a pop-up
+        # (routes/whatsapp_connect.py); the page refreshes when it closes.
+        "whatsapp": whatsapp_connect.status(tenant, shop),
         "store_docs": {"available": _store_docs_offered(shop) and tenant is not None
                        and tenant.status != "archived"},
         "handoff": {"available": _handoff_offered(shop) and tenant is not None
@@ -531,6 +536,20 @@ def admin_instagram_disconnect():
         return jsonify({"error": "store not found"}), 404
     removed = instagram_connect.disconnect_store(tenant)  # unsubscribes the Page first
     logger.info(f"shopify admin: instagram disconnected | shop={shop} removed={removed}")
+    return jsonify(_status_payload(shop, app)), 200
+
+
+@shopify_admin_bp.route("/shopify/admin/whatsapp/disconnect", methods=["POST"])
+def admin_whatsapp_disconnect():
+    shop, app, token = _session()
+    if shop is None:
+        return token
+
+    tenant = Tenant.query.filter_by(shopify_domain=shop).first()
+    if tenant is None or tenant.status == "archived":
+        return jsonify({"error": "store not found"}), 404
+    removed = whatsapp_connect.disconnect_store(tenant)  # unsubscribes the WABA first
+    logger.info(f"shopify admin: whatsapp disconnected | shop={shop} removed={removed}")
     return jsonify(_status_payload(shop, app)), 200
 
 

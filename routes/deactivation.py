@@ -48,8 +48,9 @@ logger = get_logger("miraq_chat")
 deactivation_bp = Blueprint("deactivation", __name__)
 
 def _disconnect_instagram(tenant) -> None:
-    """Best effort, before teardown: unsubscribe the store's Instagram Page and
-    remove the connection, as Shopify's shop redact does. Never blocks teardown."""
+    """Best effort, before teardown: unsubscribe the store's Instagram account
+    and WhatsApp number and remove the connections, as Shopify's shop redact
+    does. Never blocks teardown."""
     try:
         from routes.instagram_connect import disconnect_store
         removed = disconnect_store(tenant)
@@ -58,6 +59,14 @@ def _disconnect_instagram(tenant) -> None:
     except Exception as e:
         db.session.rollback()
         logger.error(f"deactivate-tenant: instagram disconnect failed | tenant_id={tenant.tenant_id} | {e}")
+    try:
+        from routes.whatsapp_connect import disconnect_store as disconnect_whatsapp
+        removed = disconnect_whatsapp(tenant)
+        if removed:
+            logger.info(f"deactivate-tenant: whatsapp disconnected | tenant_id={tenant.tenant_id} removed={removed}")
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"deactivate-tenant: whatsapp disconnect failed | tenant_id={tenant.tenant_id} | {e}")
 
 
 def _verify_store(tenant) -> bool:

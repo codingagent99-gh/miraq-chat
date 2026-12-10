@@ -1,6 +1,12 @@
 import type { Status } from "../types";
 import { PATHS, href } from "../router";
-import { type Badge, instagramBadge, useSupportBadge, websiteBadge } from "../status";
+import {
+  type Badge,
+  instagramBadge,
+  useSupportBadge,
+  websiteBadge,
+  whatsappBadge,
+} from "../status";
 import AppPage from "../components/AppPage";
 import StatusBadge from "../components/StatusBadge";
 
@@ -38,6 +44,8 @@ export default function ChannelsPage({ status }: { status: Status }) {
   const support = useSupportBadge(status);
   const ig = instagramBadge(status);
   const igConnected = status.instagram.available && status.instagram.connected;
+  const wa = whatsappBadge(status);
+  const waConnected = status.whatsapp.available && status.whatsapp.connected;
 
   return (
     <AppPage heading="Channels" shop={status.shop}>
@@ -59,6 +67,16 @@ export default function ChannelsPage({ status }: { status: Status }) {
               badge={ig}
               action={igConnected ? "Manage" : "Connect"}
               path={PATHS.instagram}
+            />
+          )}
+          {wa && (
+            <ChannelCard
+              icon="chat"
+              title="WhatsApp"
+              text="MiraQ answers customers who message your WhatsApp Business number."
+              badge={wa}
+              action={waConnected ? "Manage" : "Connect"}
+              path={PATHS["whatsapp-chat"]}
             />
           )}
           {support !== null && (
