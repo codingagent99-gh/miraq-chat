@@ -25,6 +25,16 @@ def _attribute_key_candidates(attr_key: str) -> list[str]:
         candidates.append(key.replace("-", " "))
     return [c for c in dict.fromkeys(candidates) if c]
 
+def _greeting_store_name() -> str:
+    """The store's name for "Welcome to …!" (StoreLoader.greeting_name()),
+    else "our store"."""
+    try:
+        loader = get_store_loader()
+        name = loader.greeting_name() if loader is not None else ""
+    except Exception:
+        name = ""
+    return name or "our store"
+
 def _resolve_attribute_taxonomy(attr_key: str) -> str:
     try:
         l = get_store_loader()
@@ -342,7 +352,7 @@ def generate_bot_message(
     # ── Greeting intent ──
     if intent == Intent.GREETING:
         return (
-            "👋 Hello! Welcome to our store! How can I help you today?\n\n"
+            f"👋 Hello! Welcome to {_greeting_store_name()}! How can I help you today?\n\n"
             "You can ask me about our products, browse categories, check your orders, or search for something specific."
         )
 

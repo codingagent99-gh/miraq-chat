@@ -288,6 +288,27 @@ def fetch_catalog_version(session, custom_api_base: str,
         return None
 
 
+def fetch_site_name(session, wp_base_url: str, timeout: int = 10,
+                    http: Optional[HttpProfileState] = None) -> str:
+    """The WordPress Site Title (Settings → General), from the public REST
+    index <site>/wp-json/ ("name"). Used in the chat greeting. "" when the
+    site doesn't answer (e.g. a security plugin blocks the REST index); the
+    greeting then keeps its generic text."""
+    base = str(wp_base_url or "").strip().rstrip("/")
+    if not base:
+        return ""
+    try:
+        # _fields keeps the answer to the name, not the whole route list.
+        resp = send(session, "GET", f"{base}/wp-json/", state=_state(http), timeout=timeout,
+                    params={"_fields": "name"})
+        resp.raise_for_status()
+        name = (resp.json() or {}).get("name")
+        return name if isinstance(name, str) else ""
+    except Exception as e:
+        logger.warning(f"StoreLoader: site name not available ({e}) — greeting stays generic")
+        return ""
+
+
 def load_from_live_api(session, base_url: str, custom_api_base: str,
                        timeout: int = 30,
                        http: Optional[HttpProfileState] = None) -> dict:

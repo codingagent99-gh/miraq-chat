@@ -159,6 +159,8 @@ def loader_to_snapshot_dict(loader) -> dict:
         "expected_product_count": loader._expected_product_count,
         # Shopify: the primary domain the product links were built on.
         "storefront_url": getattr(loader, "storefront_url", "") or "",
+        # The store's name for the chat greeting.
+        "store_name": getattr(loader, "store_name", "") or "",
     }
 
 
@@ -186,6 +188,8 @@ def apply_snapshot_to_loader(loader, snapshot: dict) -> None:
 
     if snapshot.get("storefront_url"):
         loader.storefront_url = snapshot["storefront_url"]
+    if snapshot.get("store_name"):
+        loader.store_name = snapshot["store_name"]
 
     from store_loader.lookup_builder import build_all_lookups
     build_all_lookups(loader, raw=raw)

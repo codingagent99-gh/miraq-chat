@@ -779,6 +779,7 @@ def load_from_shopify(store_domain: str, admin_token: str, token_manager=None) -
             "currency_symbol":    str,
             "expected_product_count": int,
             "storefront_url":     str,           # primary domain; "" if Shopify gave none
+            "store_name":         str,           # shop name (chat greeting); "" if none
         }
     """
     logger.info(f"ShopifyFetcher: 🛍️  Fetching catalog from {store_domain}")
@@ -841,4 +842,5 @@ def load_from_shopify(store_domain: str, admin_token: str, token_manager=None) -
         "currency_symbol":    currency_symbol,
         "expected_product_count": len(products),
         "storefront_url":     storefront_url,
+        "store_name":         str((shop_data.get("shop") or {}).get("name") or ""),
     }

@@ -36,6 +36,25 @@ from store_loader.queries import StoreQueryMixin
 logger = get_logger("miraq_chat")
 
 
+
+_STORE_NAME_MAX = 60
+
+
+def clean_store_name(raw) -> str:
+    """A store name fit for the greeting: HTML entities decoded, tags and
+    control characters dropped, spaces collapsed, at most 60 characters
+    (cut at a word). "" when nothing usable is left."""
+    import html as _html
+    import re as _re
+    text = _html.unescape(str(raw or ""))
+    text = _re.sub(r"<[^>]*>", " ", text)
+    text = "".join(ch if ch.isprintable() else " " for ch in text)
+    text = " ".join(text.split())
+    if len(text) > _STORE_NAME_MAX:
+        cut = text[:_STORE_NAME_MAX]
+        text = (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip(" -–—|:,")
+    return text
+
 class StoreLoader(StoreQueryMixin):
     """Fetches and caches all WooCommerce / Shopify taxonomy data."""
 
@@ -146,6 +165,10 @@ class StoreLoader(StoreQueryMixin):
         # Shopify: the store's primary domain, read at each catalog load; links
         # shoppers open use it (storefront_base()). "" until the first load.
         self.storefront_url: str = ""
+        # The store's name for the chat greeting ("Welcome to <name>!"): the
+        # Shopify shop name or the WordPress Site Title, read at each catalog
+        # load; "" until then (the greeting keeps "our store").
+        self.store_name: str = ""
 
         # State
         self._lock = threading.Lock()
@@ -175,6 +198,23 @@ class StoreLoader(StoreQueryMixin):
         return self._config.shopify_admin_token
 
     # ─── Loading orchestration ───
+
+    def greeting_name(self) -> str:
+        """The name the chat greeting uses, or "" for the generic greeting.
+
+        Stores on the public Shopify app keep the generic greeting while the
+        app is in App Store review; custom-distribution Shopify apps and
+        WooCommerce stores use their name."""
+        if not self.store_name:
+            return ""
+        if self.ecommerce_backend == "shopify":
+            try:
+                from shopify_apps import app_for_shop
+                if not app_for_shop(self.shopify_domain).custom:
+                    return ""
+            except Exception:
+                return ""
+        return self.store_name
 
     def storefront_base(self) -> str:
         """Base URL for Shopify links shoppers open: the primary domain once
@@ -251,6 +291,15 @@ class StoreLoader(StoreQueryMixin):
             # never a mix of the two.
             if self.ecommerce_backend == "shopify" and data.get("storefront_url"):
                 self.storefront_url = data["storefront_url"]
+            if self.ecommerce_backend == "shopify":
+                site_name = data.get("store_name") or ""
+            elif not self._loaded_from_cache:
+                from store_loader.fetcher import fetch_site_name
+                site_name = fetch_site_name(self.session, self.wp_base_url, http=self.http)
+            else:
+                site_name = ""
+            if clean_store_name(site_name):
+                self.store_name = clean_store_name(site_name)
             build_all_lookups(self, raw={
                 "categories":              data["categories"],
                 "tags":                    data["tags"],
