@@ -40,6 +40,9 @@ FLOW
              token encrypted (it doesn't expire).
         Answers JSON for the page: {status, number, name, message}.
 
+  Settings: the "Reply only to messages with text" switch (text_only, the
+  same one Instagram has; off by default), via update_settings().
+
   Disconnect (disconnect_store(): the custom app, the plugin, uninstall, shop
   redact, DELETE /channel-connections): unsubscribe from the WABA, then delete
   the row. The number stays the merchant's.
@@ -174,17 +177,34 @@ def status(tenant, shop: str, with_url: bool = True) -> dict:
         return {"available": False}
     row = current(tenant)
     out = {"available": True, "connected": False, "number": None, "name": None,
-           "needs_reconnect": False}
+           "needs_reconnect": False, "settings": None}
     if row is not None and row.is_active:
         out.update({
             "connected": True,
             "number": row.phone_display or row.display_name or row.external_account_id,
             "name": row.display_name if row.phone_display else None,
             "needs_reconnect": row.needs_reconnect,
+            "settings": {k: v for k, v in row.get_settings().items() if k in EDITABLE_SETTINGS},
         })
     if with_url:
         out["connect_url"] = connect_url(shop)
     return out
+
+
+# The switches the admins show for WhatsApp: only "Reply only to messages
+# with text" for now (Instagram also has ai_replies).
+EDITABLE_SETTINGS = ("text_only",)
+
+
+def update_settings(tenant, changes: dict) -> bool:
+    """Save the WhatsApp switches ({text_only}); other keys are ignored.
+    False when the store has no WhatsApp number. Commits."""
+    row = current(tenant) if tenant is not None else None
+    if row is None:
+        return False
+    row.update_settings({k: v for k, v in (changes or {}).items() if k in EDITABLE_SETTINGS})
+    db.session.commit()
+    return True
 
 
 def wp_status(tenant) -> dict:

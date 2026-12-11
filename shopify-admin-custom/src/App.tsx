@@ -4,6 +4,7 @@ import {
   SetupInProgress,
   disconnectInstagram,
   disconnectWhatsApp,
+  saveWhatsAppSettings,
   saveInstagramSettings,
   fetchStatus,
   retrySetup,
@@ -224,6 +225,12 @@ export default function App() {
           working={working}
           onDisconnect={() => {
             void act(disconnectWhatsApp, "WhatsApp disconnected");
+          }}
+          onSaveSettings={(changes) => {
+            void act(
+              () => saveWhatsAppSettings(changes),
+              "WhatsApp settings saved",
+            );
           }}
           onRefresh={refresh}
         />

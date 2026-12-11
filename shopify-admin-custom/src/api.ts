@@ -10,6 +10,7 @@ import type {
   InstagramAttempt,
   InstagramChooseResult,
   InstagramSettings,
+  WhatsAppSettings,
   Status,
   Transcript,
 } from "./types";
@@ -66,6 +67,10 @@ async function call<T>(path: string, method: "GET" | "POST", body?: unknown): Pr
 
 export const fetchStatus = () => call<Status>("admin/status", "GET");
 export const retrySetup = () => call<Status>("admin/retry", "POST");
+/** Save the WhatsApp switch; returns the fresh status. */
+export const saveWhatsAppSettings = (changes: Partial<WhatsAppSettings>) =>
+  call<Status>("admin/whatsapp/settings", "POST", changes);
+
 /** Remove the store's WhatsApp number; returns the fresh status. */
 export const disconnectWhatsApp = () =>
   call<Status>("admin/whatsapp/disconnect", "POST");

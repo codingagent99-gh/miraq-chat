@@ -1,4 +1,4 @@
-import type { Status } from "../types";
+import type { Status, WhatsAppSettings } from "../types";
 import { PATHS } from "../router";
 import AppPage from "../components/AppPage";
 import Annotated from "../components/Annotated";
@@ -8,6 +8,7 @@ interface Props {
   status: Status;
   working: boolean;
   onDisconnect: () => void;
+  onSaveSettings: (changes: Partial<WhatsAppSettings>) => void;
   onRefresh: () => void;
 }
 

@@ -14,12 +14,14 @@ secret in X-MiraQ-Channel-Key (app_config.CHANNEL_API_KEY):
                                              Embedded Signup)
   POST   /channel-connections/token-invalid  Meta rejected that token (error 190)
 
-INSTAGRAM SETTINGS
+CHANNEL SETTINGS
     The merchant's switches on the connection (ChannelConnection.settings)
-    are honoured before a turn runs. A message they rule out gets 200 with
-    "skipped": "<reason>" and no messages; the webhook service sends nothing.
-        ai_replies off   -> skipped "ai_paused"
+    are honoured before a turn runs, on Instagram and WhatsApp. A message they
+    rule out gets 200 with "skipped": "<reason>" and no messages; the webhook
+    service sends nothing.
+        ai_replies off   -> skipped "ai_paused" (Instagram's admin has this switch)
         text_only on     -> a message with no letters or digits is skipped "no_text"
+                            (off by default: emoji-only messages are answered)
 
 TENANT RESOLUTION
     Both paths are exempt from store_registry's X-MiraQ-License-Id resolution.
@@ -405,8 +407,8 @@ def _channel_chat():
     if isinstance(enabled, list) and channel not in enabled:
         return _error(403, "CHANNEL_NOT_ENABLED", f"{channel} is not enabled for this store.")
 
-    # The merchant's Instagram switches (INSTAGRAM SETTINGS above).
-    settings = connection.get_settings() if channel == "instagram" else {}
+    # The merchant's switches (CHANNEL SETTINGS above).
+    settings = connection.get_settings()
     if settings and not settings["ai_replies"]:
         return _skipped(channel, user_id, account_id, "ai_paused")
 

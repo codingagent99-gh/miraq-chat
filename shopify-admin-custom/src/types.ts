@@ -55,8 +55,15 @@ export type WhatsAppStatus =
       name: string | null;
       /** Meta rejected the saved token: replies can't be sent. */
       needs_reconnect: boolean;
+      /** The number's switch; null when nothing is connected. */
+      settings: WhatsAppSettings | null;
       connect_url: string;
     };
+
+/** text_only on: emoji-only messages get no reply (off by default). */
+export interface WhatsAppSettings {
+  text_only: boolean;
+}
 
 /** Whether the chat app embed is switched on in the live theme. "unknown"
  *  when the theme couldn't be read (e.g. read_themes not yet approved). */

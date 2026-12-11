@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { WhatsAppStatus } from "../types";
+import type { WhatsAppSettings, WhatsAppStatus } from "../types";
 
 /** How often the page checks whether the pop-up has been closed. */
 const POLL_MS = 1000;
@@ -12,6 +12,7 @@ interface Props {
   whatsapp: Extract<WhatsAppStatus, { available: true }>;
   working: boolean;
   onDisconnect: () => void;
+  onSaveSettings: (changes: Partial<WhatsAppSettings>) => void;
   /** Reload the status (after the pop-up closes). */
   onRefresh: () => void;
 }
@@ -37,6 +38,7 @@ export default function WhatsAppSection({
   whatsapp,
   working,
   onDisconnect,
+  onSaveSettings,
   onRefresh,
 }: Props) {
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
@@ -118,6 +120,17 @@ export default function WhatsAppSection({
           Customers who message this number get answers from MiraQ. You can keep
           using the WhatsApp Business app on your phone.
         </s-paragraph>
+        {whatsapp.settings && (
+          <s-switch
+            label="Reply only to messages with text"
+            details="Emoji-only messages get no reply."
+            checked={whatsapp.settings.text_only}
+            disabled={working}
+            onChange={(event) =>
+              onSaveSettings({ text_only: event.currentTarget.checked })
+            }
+          />
+        )}
         <s-stack direction="inline" gap="small-200">
           <s-button
             variant={whatsapp.needs_reconnect ? "primary" : "secondary"}

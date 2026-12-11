@@ -44,12 +44,14 @@ POST /webhooks/woocommerce/<license_id>/instagram-disconnect
 
 GET  /webhooks/woocommerce/<license_id>/whatsapp
 POST /webhooks/woocommerce/<license_id>/whatsapp-start
+POST /webhooks/woocommerce/<license_id>/whatsapp-settings
 POST /webhooks/woocommerce/<license_id>/whatsapp-disconnect
     The plugin's WhatsApp tab (routes/whatsapp_connect.py): the store's
     connected number; a link to the Embedded Signup pop-up, {"connect_url"};
-    and disconnecting (the WABA is unsubscribed first). Each answers with the
-    status. Signed with purposes "whatsapp-status", "whatsapp-start" and
-    "whatsapp-disconnect".
+    the switch, body {"text_only": bool} (plugin 1.0.21+); and disconnecting
+    (the WABA is unsubscribed first). Each answers with the status. Signed
+    with purposes "whatsapp-status", "whatsapp-start", "whatsapp-settings"
+    and "whatsapp-disconnect".
 
 POST /webhooks/woocommerce/<license_id>/channel-sign-in
     The plugin (1.0.17+) reports once per version, after it is installed or
@@ -375,6 +377,22 @@ def woocommerce_whatsapp_start(license_id):
         return jsonify({"error": _WA_UNAVAILABLE}), 404
     logger.info(f"WhatsAppStart: connect link issued | tenant={license_id}")
     return jsonify({"connect_url": whatsapp_connect.wp_connect_url(tenant_row)}), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/whatsapp-settings", methods=["POST"])
+def woocommerce_whatsapp_settings(license_id):
+    tenant_row, err = _store_call(license_id, "whatsapp-settings", "WhatsAppSettings")
+    if err:
+        return err
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "malformed payload"}), 400
+    from routes import whatsapp_connect
+    if not whatsapp_connect.update_settings(tenant_row, payload):
+        return jsonify({"error": "WhatsApp isn't connected."}), 404
+    status = whatsapp_connect.wp_status(tenant_row)
+    logger.info(f"WhatsAppSettings: saved | tenant={license_id} settings={status.get('settings')}")
+    return jsonify(status), 200
 
 
 @webhook_bp.route("/webhooks/woocommerce/<license_id>/whatsapp-disconnect", methods=["POST"])

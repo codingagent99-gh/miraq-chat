@@ -52,7 +52,9 @@ from models.db_models import db
 # The merchant's switches. Missing keys read as these defaults.
 #   ai_replies  False pauses MiraQ on this account: messages get no reply.
 #   text_only   Messages with no letters or digits (emoji only) get no reply.
-DEFAULT_SETTINGS = {"ai_replies": True, "text_only": True}
+#               Off by default (Dec 2026): emoji-only messages are answered,
+#               like in the website chat. A saved choice is kept.
+DEFAULT_SETTINGS = {"ai_replies": True, "text_only": False}
 
 
 def _now():

@@ -20,6 +20,7 @@ the store and the app:
     POST /shopify/admin/instagram/settings      AI replies on/off, text only
     GET  /shopify/admin/instagram/attempt       outcome of a connect started here
     POST /shopify/admin/instagram/choose        choose one of several accounts
+    POST /shopify/admin/whatsapp/settings       the "text only" switch
     POST /shopify/admin/whatsapp/disconnect     remove the WhatsApp number
     GET  /shopify/admin/conversations           recent shopper chats (read-only)
     GET  /shopify/admin/conversations/<id>      one chat's transcript
@@ -536,6 +537,21 @@ def admin_instagram_disconnect():
         return jsonify({"error": "store not found"}), 404
     removed = instagram_connect.disconnect_store(tenant)  # unsubscribes the Page first
     logger.info(f"shopify admin: instagram disconnected | shop={shop} removed={removed}")
+    return jsonify(_status_payload(shop, app)), 200
+
+
+@shopify_admin_bp.route("/shopify/admin/whatsapp/settings", methods=["POST"])
+def admin_whatsapp_settings():
+    """Save the WhatsApp switch. Body: {"text_only": bool}."""
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant = Tenant.query.filter_by(shopify_domain=shop).first()
+    if tenant is None or tenant.status == "archived":
+        return jsonify({"error": "store not found"}), 404
+    if not whatsapp_connect.update_settings(tenant, request.get_json(silent=True) or {}):
+        return jsonify({"error": "whatsapp not connected"}), 404
+    logger.info(f"shopify admin: whatsapp settings | shop={shop}")
     return jsonify(_status_payload(shop, app)), 200
 
 
