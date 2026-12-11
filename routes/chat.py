@@ -13,6 +13,7 @@ from handlers.handoff_handler import (
     handle_resume_after_handoff,
 )
 from doc_routing.route import route_documents
+from handlers.sign_in_handler import is_sign_in_request
 from api_builder.store_helpers import attr_slug_for_label
 from datetime import datetime, timedelta, timezone
 from flask import Blueprint, request, jsonify, g
@@ -1442,6 +1443,65 @@ def _channel_sign_in_prompt(intent, conversation, page):
     }), 200
 
 
+_ALREADY_SIGNED_IN_TEXT = "You're already signed in, so I can show your orders here."
+
+
+def _sign_in_request_reply(conversation, page, start_time):
+    """The one reply to "sign in" / "log in" (handlers/sign_in_handler.py).
+
+    Instagram/WhatsApp guest: the same Sign in button an orders question gets
+    (or "not available here"). Signed in anywhere: "You're already signed in"
+    (on a chat, with the masked email and how to sign out). Website guest: a
+    link to the store's own login page, where the widget picks the login up.
+    """
+    ident = current_identity()
+    elapsed = int((time.time() - start_time) * 1000)
+    if ident.source == "channel" and ident.is_guest:
+        prompt = _channel_sign_in_prompt(Intent.FETCH_CUSTOMER, conversation, page)
+        if prompt is not None:
+            logger.info(f"sign-in request: chat sign-in prompt | channel={ident.channel}")
+            return prompt
+
+    if not ident.is_guest:
+        text = _ALREADY_SIGNED_IN_TEXT
+        if ident.source == "channel":
+            import channel_link
+            link = channel_link.find_link(ident.channel, ident.channel_user_id)
+            who = getattr(link, "email_display", None) if link is not None else None
+            text = (f"You're already signed in{' as ' + who if who else ''}, so I can show your "
+                    "orders here. Not you? Reply Sign out.")
+        suggestions = ["Show my orders", "Browse products"]
+        kind = "signed_in"
+    else:
+        login_url = _store_login_url()
+        text = (f"You can sign in on the store's [login page]({login_url}). After that, I can "
+                "show your orders here." if login_url else
+                "You can sign in with the account link at the top of the store. After that, "
+                "I can show your orders here.")
+        suggestions = ["Browse products"]
+        kind = "website_login_link"
+    logger.info(f"sign-in request: {kind} | source={ident.source}")
+    return jsonify({
+        "success": True, "bot_message": text, "intent": "sign_in", "products": [],
+        "suggestions": suggestions, "session_id": str(conversation.id),
+        "metadata": {"response_time_ms": elapsed, "sign_in": kind},
+        "flow_state": FlowState.IDLE.value, "pagination": default_pagination(page),
+    }), 200
+
+
+def _store_login_url() -> str:
+    """The store's own login page: Shopify /account/login on its primary
+    domain, WooCommerce My Account (its login form for guests). "" if unknown."""
+    loader = get_store_loader()
+    if loader is None:
+        return ""
+    if getattr(loader, "ecommerce_backend", "") == "shopify":
+        base = loader.storefront_base() if hasattr(loader, "storefront_base") else ""
+        return f"{base}/account/login" if base else ""
+    from handlers.account_handler import account_page_url
+    return account_page_url(getattr(loader, "wp_base_url", ""), "/my-account/")
+
+
 def _only_own_orders(order_data, intent, role, customer_id):
     """WooCommerce: drop orders that do not belong to the verified customer.
 
@@ -2445,6 +2505,14 @@ def chat():
         if is_human_handoff_request(message):
             resp = handle_human_handoff(conversation, page, start_time)
             return _finalize_turn(conversation, resp)
+
+        # ── Sign-in intercept ──
+        # "sign in" / "log in" names nothing the classifier knows; left to
+        # document search and the LLM it got a different answer each time.
+        # Same spot as the handoff intercept, so it works from any state.
+        if is_sign_in_request(message):
+            conversation.flow_state = FlowState.IDLE.value
+            return _finalize_turn(conversation, _sign_in_request_reply(conversation, page, start_time))
         
         # ── Resume after handoff ──
         # Above the handoff check so the two never race, and above the flow

@@ -281,7 +281,7 @@ Do not guess a subject for these. Return "conversational" and ask what they'd li
 period / which item they mean. Resolving such a fragment to a browsing or order intent produces a
 confident answer to a question the user never asked, which is worse than admitting uncertainty."""
 
-    prompt = f"""You are an intent classifier for a WooCommerce store chatbot.
+    prompt = f"""You are an intent classifier for an online store's chatbot.
 
 Your ONLY job is to determine the user's intent from their message.
 Do NOT extract entities — that is already handled by the local classifier.
@@ -669,8 +669,10 @@ def llm_fallback(
         # User prompt is the sanitized message only
         user_prompt = sanitized_message
         
-        # Call LLM
+        # Call LLM. Temperature 0: picking the intent is a decision, and the
+        # same message in the same conversation must get the same one.
         llm_client = LLMClient()
+        llm_client.temperature = 0.0
         llm_response = llm_client.chat_completion(system_prompt, user_prompt)
         
         # Calculate cost
@@ -881,4 +883,4 @@ Return ONLY valid JSON."""
         return {
             "success": False,
             "error": str(e),
-        }
+        }

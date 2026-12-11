@@ -387,8 +387,32 @@ def test_unsure_goes_to_tiebreaker(app, tenant, monkeypatch):
     data = _call(app, tenant, loader, "what is the warranty")
     assert data["intent"] == "document_question"
     assert seen["titles"] and seen["phrases"]           # built from what matched, not a fixed list
+    tiebreak._cache.clear()   # verdicts are remembered per message (next test)
     monkeypatch.setattr(tiebreak, "tiebreak", lambda *a: None)
     assert _call(app, tenant, loader, "what is the warranty") is None   # LLM off/failed -> shopping
+
+
+def test_tiebreak_verdict_is_remembered(app, tenant, monkeypatch):
+    """The same message gets the same route: one LLM call, any letter case."""
+    loader = FakeLoader()
+    _ready(tenant, loader)
+    tiebreak._cache.clear()
+    monkeypatch.setattr(route, "decide", lambda d, s, cal, hits: "unsure")
+    calls = []
+
+    def fake_tb(message, titles, phrases):
+        calls.append(message)
+        return "document"
+    monkeypatch.setattr(tiebreak, "tiebreak", fake_tb)
+    first = _call(app, tenant, loader, "what is the warranty")
+    again = _call(app, tenant, loader, "What is  the WARRANTY")
+    assert first["intent"] == again["intent"] == "document_question"
+    assert calls == ["what is the warranty"]
+    monkeypatch.setattr(tiebreak, "tiebreak", lambda *a: None)   # a failed call is never remembered
+    tiebreak._cache.clear()
+    assert _call(app, tenant, loader, "is it waterproof") is None
+    monkeypatch.setattr(tiebreak, "tiebreak", fake_tb)
+    assert _call(app, tenant, loader, "is it waterproof")["intent"] == "document_question"
 
 
 def test_embedding_service_down_means_normal_flow(app, tenant, monkeypatch):

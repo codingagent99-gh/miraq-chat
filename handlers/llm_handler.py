@@ -160,10 +160,7 @@ def run_llm_fallback(
             "pagination": default_pagination(page),
         }), 200
 
-    logger.info(
-        f"Step 1.5: LLM fallback triggered | session={session_id} | reason={trigger_reason} | "
-        f"original_intent={intent.value} | confidence={confidence:.2f} | message={message!r}"
-    )
+    # "Step 1.5: LLM fallback triggered" is logged by llm_fallback() itself.
 
     entities_summary = _build_entities_summary(entities)
 

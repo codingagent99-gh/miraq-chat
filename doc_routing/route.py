@@ -122,9 +122,19 @@ def route_documents(*, tenant, store_loader, conversation, message, intent, enti
         decision = decide(d, s, cal, _catalog_hits(entities))
         reason = "scores"
         if decision == "unsure":
-            from doc_routing.tiebreak import tiebreak
-            decision = tiebreak(message, match.top_titles if match else [], cat_top) or "products"
-            reason = "llm"
+            from doc_routing import tiebreak as tb
+            # Same store index + same message (case and spacing ignored) ->
+            # the verdict given last time (tiebreak.py).
+            memo_key = (getattr(tenant, "db_name", None) or getattr(tenant, "license_id", None),
+                        ctx.doc_key, ctx.catalog_key, ctx.hidden_units, tb.normalise(message))
+            remembered = tb.remembered(memo_key)
+            if remembered is not None:
+                decision, reason = remembered, "llm, remembered"
+            else:
+                verdict = tb.tiebreak(message, match.top_titles if match else [], cat_top)
+                if verdict is not None:
+                    tb.remember(memo_key, verdict)
+                decision, reason = verdict or "products", "llm"
 
         logger.info(
             f"DocRoute[{mode}]: {decision} ({reason}) | d={d:.3f} s={s:.3f} x={d - s:+.3f} "
