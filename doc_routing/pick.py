@@ -24,7 +24,8 @@ The quote itself is always the passage's own words (match.py quote_chunks),
 never written by the LLM.
 
 pick() returns a Pick, or None when the LLM is off or fails — the caller then
-quotes what the scores chose, as before. Like tiebreak.py: no topic lists,
+quotes what the scores chose, as before. A reply that can't be used is logged
+with its length and start, so the log says what came back. Like tiebreak.py: no topic lists,
 temperature 0, the shopper's message through _sanitize_for_llm, and each
 answer remembered per store index so the same question always gets the same
 quote. A failed call is never remembered.
@@ -45,6 +46,10 @@ MAX_PASSAGES = 3
 _MAX_LINES = 30             # numbered lines shown per passage
 _LINE_CHARS = 300           # of each line's text in the prompt
 _TEMPERATURE = 0.0
+# The model thinks before it answers, and the thinking counts against
+# max_tokens: at the chat's default (LLM_MAX_TOKENS, 500) a long prompt could
+# use it all up and leave an empty answer. This call gets its own budget.
+_MAX_TOKENS = 1500
 _CACHE_MAX = 2000
 _cache: "OrderedDict[tuple, Pick]" = OrderedDict()
 _cache_lock = threading.Lock()
@@ -150,8 +155,19 @@ def pick(message: str, matches: List) -> Optional[Pick]:
             _passage(i, m) for i, m in enumerate(matches, start=1))
         client = LLMClient()
         client.temperature = _TEMPERATURE
-        content = client.chat_completion(_SYSTEM, user).get("content") or ""
-        return parse(content, matches)
+        client.max_tokens = _MAX_TOKENS
+        result = client.chat_completion(_SYSTEM, user)
     except Exception as e:
         logger.warning(f"DocRoute: passage pick unavailable ({type(e).__name__}: {e})")
         return None
+    content = result.get("content") or ""
+    try:
+        choice = parse(content, matches)
+    except Exception as e:
+        choice, why = None, f"{type(e).__name__}: {e}"
+    else:
+        why = "not a usable answer"
+    if choice is None:
+        logger.warning(f"DocRoute: passage pick unusable reply ({why}) | {len(content)} chars, "
+                       f"{result.get('output_tokens', '?')} output tokens | {content[:120]!r}")
+    return choice

@@ -887,6 +887,44 @@ def test_pick_prompt(monkeypatch):
     assert _REAL_PICK("x", ms) is None
 
 
+def _fake_llm(monkeypatch, reply, output_tokens=500):
+    import app_config
+    import llm_fallback
+    seen = {}
+
+    class FakeLLM:
+        def chat_completion(self, system, user):
+            seen["max_tokens"] = getattr(self, "max_tokens", None)
+            return {"content": reply, "output_tokens": output_tokens}
+    monkeypatch.setattr(llm_fallback, "LLMClient", FakeLLM)
+    monkeypatch.setattr(app_config, "LLM_FALLBACK_ENABLED", True)
+    return seen
+
+
+def test_pick_has_its_own_token_budget(monkeypatch):
+    """The model thinks before answering; at the chat's 500-token default a
+    long prompt left an empty answer (server log, 15 Dec: bug 3)."""
+    seen = _fake_llm(monkeypatch, '{"passage": 1, "from": 1, "to": 1}')
+    docs = DocIndex.build(store_units([_page(*SHOPIFY_PRIVACY)]))
+    assert _REAL_PICK("what types", [docs.match_for(1)]) == pick.Pick("lines", 0, 0, 0)
+    assert seen["max_tokens"] == pick._MAX_TOKENS >= 1500
+
+
+@pytest.mark.parametrize("reply", ["", "I think passage 1 answers it.", '{"passage": 7}'])
+def test_unusable_reply_falls_back_and_says_why(monkeypatch, caplog, reply):
+    _fake_llm(monkeypatch, reply)
+    docs = DocIndex.build(store_units([_page(*SHOPIFY_PRIVACY)]))
+    chat_log = logging.getLogger("miraq_chat")
+    chat_log.addHandler(caplog.handler)
+    try:
+        with caplog.at_level("WARNING", logger="miraq_chat"):
+            assert _REAL_PICK("what types", [docs.match_for(1)]) is None
+    finally:
+        chat_log.removeHandler(caplog.handler)
+    line = next(r.getMessage() for r in caplog.records if "passage pick unusable reply" in r.getMessage())
+    assert f"{len(reply)} chars, 500 output tokens" in line and repr(reply[:120]) in line
+
+
 def test_lines_out_of_range_fall_back_to_the_scores_run(app, privacy_tenant):
     def bad_lines(message, matches):
         return pick.Pick("lines", 0)

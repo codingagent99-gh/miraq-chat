@@ -377,6 +377,23 @@ def test_quote_is_one_continuous_run_within_budget():
     assert 3 <= first <= last <= 5 and last - first < 3
 
 
+def test_scores_run_over_several_items_quotes_the_whole_list():
+    """Without the LLM, a run over 2+ items of a list (a "what types" question)
+    quotes the whole list with its intro; a run on one item stays one item."""
+    pieces = match.split_pieces(["We collect these categories:",
+                                 "- Contact details\n- Financial information\n- Account information\n"
+                                 "- Transaction information\n- Device information",
+                                 "We keep them for as long as the law requires."])
+    first, last = match.whole_lists(pieces, 3, 5)
+    assert (first, last) == (1, 5)
+    out = match.quote_chunks(pieces, *match.expand(pieces, first, last))[0]
+    assert out.startswith("We collect these categories:\n\n- Contact details") and "…" not in out
+    assert out.endswith("- Device information") and "law requires" not in out
+    assert match.whole_lists(pieces, 2, 2) == (2, 2)                   # one item stays one item
+    assert match.whole_lists(pieces, 5, 6) == (5, 6)                   # one item + prose: still one item
+    assert match.whole_lists(pieces, 6, 6) == (6, 6)                   # prose alone is left alone
+
+
 def test_table_rows_keep_the_header():
     pieces = match.split_pieces(["Delivery charges by zone:",
                                  "- Zone – Days – Charge\n- Pune – 2 – Free\n- Mumbai – 3 – 200\n- Delhi – 6 – 900"])

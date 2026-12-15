@@ -12,6 +12,7 @@ own data. This module only provides:
                  quoted: a prose paragraph, one line of a list or table,
                  or a few sentences of a very long paragraph
   pick_window()  the continuous run of pieces to quote (scores only)
+  whole_lists()  widen a scores-only run that spans 2+ items of a list to the list
   expand()       widen a run so it reads correctly (intro line, ":" lines)
   quote_chunks() the run as quote text, in reply-sized chunks
 
@@ -184,6 +185,25 @@ def pick_window(pieces: Sequence[Piece], scores: Sequence[float],
             key = (round(sum(scores[st:en + 1]), 9), -st, en - st)
             if top is None or key > top:
                 top, start, end = key, st, en
+    return start, end
+
+
+def whole_lists(pieces: Sequence[Piece], start: int, end: int) -> Tuple[int, int]:
+    """A scores-only run (no LLM) covering two or more items of one list is
+    about that list, not one item: widen it to the whole list (expand() then
+    brings its intro, quote_chunks() its "Show more"). A run on one item, or
+    on prose, is left alone."""
+    if start > end:
+        return start, end
+    k = start
+    while k <= end:
+        if pieces[k].kind == "item":
+            a, b = _block(pieces, k)
+            if min(b, end) - max(a, start) + 1 >= 2:
+                start, end = min(start, a), max(end, b)
+            k = b + 1
+        else:
+            k += 1
     return start, end
 
 

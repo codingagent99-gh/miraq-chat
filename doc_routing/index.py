@@ -24,7 +24,7 @@ from typing import List, Optional, Tuple
 
 from doc_routing import config
 from doc_routing.units import Unit
-from policy_search.match import BM25, Piece, expand, pick_window, split_pieces
+from policy_search.match import BM25, Piece, expand, pick_window, split_pieces, whole_lists
 from utils import embed_client
 
 
@@ -139,7 +139,7 @@ class DocIndex:
                 if u == ui and p >= 0:
                     piece_scores[p] = float(sims[r]) + bw * para_bonus.get(r, 0.0)
             # the passage title matching (an FAQ question) speaks for its whole answer
-            return expand(pieces, *pick_window(pieces, piece_scores))
+            return expand(pieces, *whole_lists(pieces, *pick_window(pieces, piece_scores)))
 
         top_titles = []
         for u in order[:3]:
