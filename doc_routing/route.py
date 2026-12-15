@@ -151,8 +151,8 @@ def route_documents(*, tenant, store_loader, conversation, message, intent, enti
         if intent in _action_intents() and confidence >= LOW_CONFIDENCE_THRESHOLD:
             return None
 
-        from doc_routing.context import get_context
-        ctx = get_context(tenant, store_loader)
+        from doc_routing.context import FIRST_BUILD_WAIT_S, get_context
+        ctx = get_context(tenant, store_loader, wait_s=FIRST_BUILD_WAIT_S)
         if ctx is None:
             logger.info(f"DocRoute[{mode}]: skipped — store index not ready yet")
             return None

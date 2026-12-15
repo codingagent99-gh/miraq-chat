@@ -13,7 +13,11 @@ While a store is rebuilding, its previous index keeps answering, so a change
 never leaves a gap. The one exception is a deleted document: its passages are
 hidden from the old index at once, so it can't be quoted even for the seconds
 the rebuild takes. Only a store with no index at all yet (first build since
-start-up) stands aside until it's ready.
+start-up) stands aside until it's ready — except that the chat waits up to
+FIRST_BUILD_WAIT_S for that first build (route.py): each worker builds its
+own, and with the embedding cache warm it takes a fraction of a second, so
+the first shopper to reach a worker after a restart still gets a document
+answer instead of the general fallback (15 Dec 2026).
 
 With utils/embed_cache.py a rebuild only embeds text that is new or changed,
 so adding one document takes seconds, not a full re-embed.
@@ -62,6 +66,8 @@ class StoreContext:
 
 _contexts: Dict[str, StoreContext] = {}
 _lock = threading.Lock()
+_built = threading.Condition(_lock)     # notified when a build finishes, ready or not
+FIRST_BUILD_WAIT_S = 2.0
 
 
 _RETRY_AFTER_FAILED_BUILD_S = 120.0
@@ -87,10 +93,12 @@ def _hidden(ctx: StoreContext, removed: FrozenSet[str]) -> FrozenSet[int]:
                      if u.source == "store" and u.key.split(":")[1] in removed)
 
 
-def get_context(tenant, store_loader) -> Optional[StoreContext]:
+def get_context(tenant, store_loader, wait_s: float = 0.0) -> Optional[StoreContext]:
     """The store's context, or None if it has never been built yet. Starts a
     background build when the documents or catalog changed; meanwhile the
-    previous index is returned (minus any deleted document)."""
+    previous index is returned (minus any deleted document). With wait_s, a
+    store that has no index yet but is building one is waited for, at most
+    that long; only a first build is ever waited for, never a rebuild."""
     from store_docs.storage import load_documents, signature
     from store_docs.uploads import load_upload_documents, upload_signature
     key = getattr(tenant, "db_name", None) or getattr(tenant, "license_id", None)
@@ -113,6 +121,8 @@ def get_context(tenant, store_loader) -> Optional[StoreContext]:
             rows = (load_documents(tenant) + load_upload_documents(tenant)) if sig else []
             threading.Thread(target=_build, args=(key, rows, doc_key, store_loader, catalog_key),
                              daemon=True, name=f"docroute-build-{key}").start()
+        if not ctx.ready and ctx.building and wait_s > 0:
+            _built.wait_for(lambda: ctx.ready or not ctx.building, timeout=wait_s)
         if not ctx.ready:
             return None
         if not stale or sig is None:
@@ -200,6 +210,7 @@ def _build(key, rows, doc_key, store_loader, catalog_key) -> None:
         with _lock:
             if key in _contexts:
                 _contexts[key].building = False
+            _built.notify_all()
 
 
 def reset_for_tests() -> None:

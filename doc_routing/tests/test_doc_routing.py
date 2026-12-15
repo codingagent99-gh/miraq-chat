@@ -320,7 +320,10 @@ def test_unknown_mode_is_off(app, tenant, _embedder):
     assert _embedder["n"] == 0
 
 
-def test_first_message_stands_aside_until_index_is_ready(app, tenant):
+def test_first_message_stands_aside_until_index_is_ready(app, tenant, monkeypatch):
+    """A first build slower than the chat's short wait (FIRST_BUILD_WAIT_S)."""
+    _slow_build(monkeypatch, 0.5)
+    monkeypatch.setattr(context, "FIRST_BUILD_WAIT_S", 0.05)
     loader = FakeLoader()
     assert _call(app, tenant, loader, "what is the warranty") is None   # build started
     _ready(tenant, loader)
@@ -537,6 +540,50 @@ def test_failed_first_build_backs_off(tenant, monkeypatch):
     ctx = _build_finished()
     assert ctx.retry_at > time.time()
     assert context.get_context(tenant, loader) is None and not ctx.building   # no new build yet
+
+
+def _slow_build(monkeypatch, seconds):
+    real = context._build
+
+    def slow(*a, **k):
+        time.sleep(seconds)
+        real(*a, **k)
+    monkeypatch.setattr(context, "_build", slow)
+
+
+def test_first_message_waits_for_the_first_build(tenant, monkeypatch):
+    """15 Dec 2026: right after a restart, the first message to reach a worker
+    was skipped ("store index not ready yet") although its build finished 80 ms
+    later. The chat now waits for a first build, briefly."""
+    _slow_build(monkeypatch, 0.3)
+    start = time.time()
+    ctx = context.get_context(tenant, FakeLoader(), wait_s=2.0)
+    assert ctx is not None and ctx.ready and time.time() - start < 2.0
+
+
+def test_a_slow_first_build_is_not_waited_for_long(tenant, monkeypatch):
+    _slow_build(monkeypatch, 1.0)
+    start = time.time()
+    assert context.get_context(tenant, FakeLoader(), wait_s=0.1) is None
+    assert time.time() - start < 0.6                            # gives up on time, as before
+    _build_finished()
+
+
+def test_a_rebuild_is_never_waited_for(tenant, monkeypatch):
+    loader = FakeLoader()
+    _ready(tenant, loader)
+    _slow_build(monkeypatch, 1.0)
+    tenant._state["sig"] = _sig(tenant._state["rows"], "t2")
+    start = time.time()
+    assert context.get_context(tenant, loader, wait_s=2.0) is not None   # the old index answers
+    assert time.time() - start < 0.5
+    _build_finished()
+
+
+def test_chat_routing_waits_for_the_first_build(app, tenant, monkeypatch):
+    _slow_build(monkeypatch, 0.3)
+    data = _call(app, tenant, FakeLoader(), "what is the warranty")
+    assert data is not None and data["intent"] == "document_question"
 
 
 # ── the shopper's answer to "which did you mean?" ────────────────────────────
@@ -903,6 +950,31 @@ def test_pick_reply_is_checked():
     assert pick.parse('{"passage": 1, "from": 1, "to": 9}', ms) == pick.Pick("lines", 0)
     for bad in ('{"passage": 3}', '{"passage": true}', '{"passage": "two"}', '{"document": 5}', "[1]"):
         assert pick.parse(bad, ms) is None, bad
+
+
+SHOPIFY_REFUND = ("returns", "shopify_refund", "Refund policy", "https://shop.test/policies/refund-policy")
+
+
+def test_return_contact_line_is_found_and_quoted_alone():
+    """Shopify refund policy (15 Dec 2026): no headings, the opening paragraphs
+    joined by line breaks, bold labels ending in "."; the contact line was the
+    end of a 750-char piece that Mistral only saw the first 300 chars of."""
+    docs = DocIndex.build(store_units([_page(*SHOPIFY_REFUND)]))
+    m = docs.match_for(0)
+    k = _line(m, "any return question")
+    assert len(m.pieces[k].text) < 200                                 # its own piece now
+    q = _quote(H.answer_body(m.with_run(k, k)))
+    assert q.endswith("… You can always contact us for any return question at returns@tilehouse.test.")
+    assert "30-day return policy" not in q and "return label" not in q
+    assert "[" + str(k + 1) + "] You can always contact us" in pick._passage(1, m)   # Mistral sees it, whole
+
+
+def test_pick_prompt_shows_lines_whole(monkeypatch):
+    long_line = "Clause. " + "word " * 85                              # ~430 chars, one sentence group
+    m = SimpleNamespace(unit=SimpleNamespace(doc_title="Terms", heading="Terms"),
+                        pieces=split_pieces(["Intro line.\n" + long_line.strip() + " The contact is a@b.test."]))
+    prompt = pick._passage(1, m)
+    assert "The contact is a@b.test." in prompt and "…" not in prompt
 
 
 def test_pick_prompt(monkeypatch):

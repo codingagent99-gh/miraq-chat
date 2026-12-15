@@ -44,7 +44,9 @@ logger = get_logger("miraq_chat")
 
 MAX_PASSAGES = 3
 _MAX_LINES = 30             # numbered lines shown per passage
-_LINE_CHARS = 300           # of each line's text in the prompt
+_LINE_CHARS = 500           # of each line's text in the prompt: whole pieces (sentence groups are
+                            # ~400), so the part that answers is never cut off (15 Dec 2026: a
+                            # refund page's contact line sat past char 300 of one long piece)
 _TEMPERATURE = 0.0
 # The model thinks before it answers, and the thinking counts against
 # max_tokens: at the chat's default (LLM_MAX_TOKENS, 500) a long prompt could

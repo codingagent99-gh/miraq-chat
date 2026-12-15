@@ -10,7 +10,8 @@ own data. This module only provides:
                  their own frequency (IDF), so no stopword list is needed
   split_pieces() a passage's paragraphs as the pieces that are searched and
                  quoted: a prose paragraph, one line of a list or table,
-                 or a few sentences of a very long paragraph
+                 one line of a paragraph written with line breaks, or a few
+                 sentences of a very long paragraph
   pick_window()  the continuous run of pieces to quote (scores only)
   whole_lists()  widen a scores-only run that spans 2+ items of a list to the list
   expand()       widen a run so it reads correctly (intro line, ":" lines)
@@ -106,7 +107,8 @@ class BM25:
 class Piece(NamedTuple):
     text: str
     para: int       # which paragraph of the passage it comes from
-    kind: str       # "para" a whole paragraph | "item" one "- " line | "part" sentences of a long paragraph
+    kind: str       # "para" a whole paragraph | "item" one "- " line | "part" a line, or sentences, of a paragraph
+    line: int = 0   # for "part": which line of its paragraph (parts of one line are its sentence groups)
 
 
 def _is_list(paragraph: str) -> bool:
@@ -140,12 +142,18 @@ def split_pieces(paragraphs: Sequence[str]) -> List[Piece]:
             continue
         if _is_list(p):
             out.extend(Piece(ln.strip(), pi, "item") for ln in p.split("\n") if ln.strip())
-        elif len(p) > LONG_PARAGRAPH and "\n" not in p:
-            groups = _sentence_groups(p, _PART_SIZE)
-            kind = "part" if len(groups) > 1 else "para"
-            out.extend(Piece(g, pi, kind) for g in groups)
-        else:
+            continue
+        # A paragraph written with line breaks (Shopify's policy editor puts a
+        # whole page's paragraphs, or a label and its text, in one paragraph
+        # that way): each line is a piece of its own, so the line that answers
+        # can be found and quoted. A long line is split at its sentences.
+        lines = [ln.strip() for ln in p.split("\n") if ln.strip()]
+        groups = [(li, g) for li, ln in enumerate(lines)
+                  for g in (_sentence_groups(ln, _PART_SIZE) if len(ln) > LONG_PARAGRAPH else [ln])]
+        if len(groups) == 1:
             out.append(Piece(p, pi, "para"))
+        else:
+            out.extend(Piece(g, pi, "part", li) for li, g in groups)
     return out
 
 
@@ -294,7 +302,7 @@ def quote_chunks(pieces: Sequence[Piece], start: int, end: int, leads: Sequence[
         if not lines:
             sep = ""
         elif k > start and pieces[k - 1].para == p.para:
-            sep = "\n" if p.kind == "item" else " "
+            sep = "\n" if p.kind == "item" or pieces[k - 1].line != p.line else " "
         elif lines[-1][1] == OMITTED and p.kind == "item":
             sep = "\n\n"
         elif lines[-1][1] == OMITTED and p.kind == "part":

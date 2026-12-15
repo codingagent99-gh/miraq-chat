@@ -418,6 +418,27 @@ def test_no_tiny_last_part():
     assert len(match.quote_chunks(long, 0, 20)) >= 3
 
 
+def test_paragraph_with_line_breaks_is_split_into_lines():
+    """15 Dec 2026: Shopify's refund policy keeps its opening paragraphs in one
+    paragraph, joined by line breaks; the contact line at its end couldn't be
+    found or quoted on its own."""
+    para = ("We have a 30-day return policy.\n"
+            "To start a return, contact us at a@b.test.\n"
+            "You can always contact us for any return question at a@b.test.")
+    pieces = match.split_pieces([para, "Damages and issues.\nPlease inspect your order on arrival."])
+    assert [(p.kind, p.para, p.line) for p in pieces] == [("part", 0, 0), ("part", 0, 1), ("part", 0, 2),
+                                                          ("part", 1, 0), ("part", 1, 1)]
+    one = match.quote_chunks(pieces, *match.expand(pieces, 2, 2))[0]
+    assert one == "… You can always contact us for any return question at a@b.test."
+    assert match.quote_chunks(pieces, *match.expand(pieces, 0, 2))[0] == para       # line breaks kept
+    assert match.quote_chunks(pieces, *match.expand(pieces, 3, 4))[0] == \
+        "Damages and issues.\nPlease inspect your order on arrival."
+    long = ("This sentence is about data. " * 40).strip()
+    pieces = match.split_pieces(["Label\n" + long])                   # a long line: also by sentence
+    assert len(pieces) > 2 and {p.line for p in pieces} == {0, 1}
+    assert match.quote_chunks(pieces, 0, len(pieces) - 1, max_len=10 ** 6)[0] == "Label\n" + long
+
+
 def test_table_rows_keep_the_header():
     pieces = match.split_pieces(["Delivery charges by zone:",
                                  "- Zone – Days – Charge\n- Pune – 2 – Free\n- Mumbai – 3 – 200\n- Delhi – 6 – 900"])

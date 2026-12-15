@@ -27,6 +27,8 @@ import os
 import json
 import time
 import shutil
+import stat
+import tempfile
 from abc import ABC, abstractmethod
 from typing import Optional
 
@@ -35,6 +37,31 @@ from chat_logger import get_logger
 logger = get_logger("miraq_chat")
 
 _SNAPSHOT_DIR = os.getenv("TENANT_SNAPSHOT_DIR", os.path.join(os.getcwd(), ".tenant_snapshots"))
+
+
+def _write_json_atomic(path: str, obj, **dump_kw) -> None:
+    """Write-then-rename through a temporary file of this write's own, in the
+    same folder: readers see the old file or the new one, never half of one,
+    and two workers (or threads) saving the same tenant at once can't collide.
+    A shared "<file>.tmp" let one rename the other's file away (15 Dec 2026:
+    FileNotFoundError on catalog.json.tmp -> catalog.json during warm-up)."""
+    folder = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=f".{os.path.basename(path)}.", suffix=".tmp")
+    try:
+        try:                                   # mkstemp makes it owner-only: keep the file's usual mode
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+        except FileNotFoundError:
+            mode = 0o644
+        os.chmod(tmp, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f, **dump_kw)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 class SnapshotStore(ABC):
@@ -83,14 +110,10 @@ class LocalDiskSnapshotStore(SnapshotStore):
         }
 
         # Write-then-rename: avoids a half-written snapshot if the process
-        # dies mid-write (atomic on the same filesystem).
-        tmp = catalog_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(catalog, f, indent=2)   # indent=2 for readability
-        os.replace(tmp, catalog_path)
-
-        with open(meta_path, "w", encoding="utf-8") as f:
-            json.dump({"snapshot_built_at": time.time()}, f, indent=2)
+        # dies mid-write (atomic on the same filesystem), each write through
+        # its own temporary file so concurrent saves can't collide.
+        _write_json_atomic(catalog_path, catalog, indent=2)   # indent=2 for readability
+        _write_json_atomic(meta_path, {"snapshot_built_at": time.time()}, indent=2)
 
         logger.info(f"SnapshotStore: saved | tenant={tenant_id} | products={len(catalog['products'])}")
 
