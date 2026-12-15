@@ -34,6 +34,7 @@ MAX_PIECES = 3              # ... and at most this many pieces
 LONG_PARAGRAPH = 700        # prose longer than this is searched a few sentences at a time
 _PART_SIZE = 400            # target size of those sentence groups
 OMITTED = "…"               # marks text left out of a quote (part of a list or paragraph)
+LEAD_MAX = 250              # an intro kept above part of a list: longer ones keep only their last sentence(s)
 _K1, _B = 1.2, 0.75
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -231,20 +232,34 @@ def expand(pieces: Sequence[Piece], start: int, end: int) -> Tuple[int, int, Tup
     return start, end, leads
 
 
+def _lead_text(piece: Piece) -> str:
+    """An intro kept above part of a list, shortened to the sentence(s) that
+    introduce it when it is long — still the document's words, the cut marked."""
+    if piece.kind == "item" or len(piece.text) <= LEAD_MAX:
+        return piece.text
+    sentences = _SENTENCE_END_RE.split(piece.text.strip())
+    kept = [sentences.pop()]
+    while sentences and len(sentences[-1]) + 1 + sum(len(x) + 1 for x in kept) <= LEAD_MAX:
+        kept.insert(0, sentences.pop())
+    return f"{OMITTED} " + " ".join(kept) if sentences else piece.text
+
+
 def quote_chunks(pieces: Sequence[Piece], start: int, end: int, leads: Sequence[int] = (),
                  budget: int = QUOTE_BUDGET) -> List[str]:
     """The run start..end as quote text, word for word, cut into chunks of at
     most `budget` chars between pieces (a single longer piece: between its
     sentences). Text left out at either end of a list or long paragraph is
-    marked with OMITTED; `leads` (expand()) come first, then OMITTED."""
+    marked with OMITTED; `leads` (expand()) come first, then OMITTED. OMITTED
+    stands on its own line, a blank line away from list lines, so a markdown
+    list after it still starts a list."""
     if start > end:
         return []
     lines: List[Tuple[str, str]] = []       # (separator before, text)
     for i, k in enumerate(leads):
         sep = "" if i == 0 else ("\n" if pieces[leads[i - 1]].para == pieces[k].para else "\n\n")
-        lines.append((sep, pieces[k].text))
+        lines.append((sep, _lead_text(pieces[k])))
     if leads:
-        lines.append(("\n" if pieces[leads[-1]].kind == "item" else "\n\n", OMITTED))
+        lines.append(("\n\n", OMITTED))
     elif pieces[start].kind != "para" and _block(pieces, start)[0] < start:
         lines.append(("", OMITTED))
     for k in range(start, end + 1):
@@ -254,14 +269,14 @@ def quote_chunks(pieces: Sequence[Piece], start: int, end: int, leads: Sequence[
         elif k > start and pieces[k - 1].para == p.para:
             sep = "\n" if p.kind == "item" else " "
         elif lines[-1][1] == OMITTED and p.kind == "item":
-            sep = "\n"
+            sep = "\n\n"
         elif lines[-1][1] == OMITTED and p.kind == "part":
             sep = " "
         else:
             sep = "\n\n"
         lines.append((sep, p.text))
     if pieces[end].kind != "para" and _block(pieces, end)[1] > end:
-        lines.append(("\n" if pieces[end].kind == "item" else " ", OMITTED))
+        lines.append(("\n\n" if pieces[end].kind == "item" else " ", OMITTED))
 
     chunks, cur = [], ""
     for sep, text in lines:

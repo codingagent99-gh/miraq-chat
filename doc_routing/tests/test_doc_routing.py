@@ -659,7 +659,7 @@ def test_one_item_of_a_list_is_quoted_alone(app, privacy_tenant):
     q = _quote(data)
     assert "Financial information including credit card" in q and "other payment details" in q
     assert "Contact details" not in q and "Usage information" not in q
-    assert "following categories of personal information:\n\n…\n- Financial" in q and q.endswith("…")
+    assert "following categories of personal information:\n\n…\n\n- Financial" in q and q.endswith("\n\n…")
 
 
 def test_whole_list_question_gets_every_item(app, privacy_tenant):
@@ -822,7 +822,7 @@ def test_word_table_row_keeps_its_header(tmp_path):
     delhi = _line(docs.match_for(0), "Delhi")
     m = docs.match_for(0).with_run(delhi, delhi)
     body = H.answer_body(m)
-    assert "Charges depend on your zone:\n\n- Zone – Days – Charge\n…\n- Delhi – 6 – 900" in _quote(body)
+    assert "Charges depend on your zone:\n\n- Zone – Days – Charge\n\n…\n\n- Delhi – 6 – 900" in _quote(body)
     assert "Read more" not in body["bot_message"]                     # an upload has no page to link
 
 

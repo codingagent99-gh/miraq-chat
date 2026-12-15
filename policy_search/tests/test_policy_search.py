@@ -337,8 +337,24 @@ def test_part_of_a_list_keeps_its_intro_and_is_marked():
     pieces = match.split_pieces(SHARING)
     k = next(i for i, p in enumerate(pieces) if "BigRock" in p.text)
     out = match.quote_chunks(pieces, *match.expand(pieces, k, k))[0]
-    assert out == ("We share personal information only as needed to run MiraQ:\n\n…\n"
-                   "- BigRock: hosts our servers.\n…")
+    assert out == ("We share personal information only as needed to run MiraQ:\n\n…\n\n"
+                   "- BigRock: hosts our servers.\n\n…")
+
+
+def test_long_intro_keeps_only_the_sentence_that_introduces_the_list():
+    intro = ('When we use the term "personal information," we mean information that identifies you or '
+             "can reasonably be linked to you or another person. Personal information does not include "
+             "information that is collected anonymously or that has been de-identified, so that it cannot "
+             "identify or be reasonably linked to you. We may collect or process the following categories "
+             "of personal information, depending on how you interact with the Services:")
+    pieces = match.split_pieces([intro, "- Contact details: your name.\n- Financial information: card numbers."])
+    out = match.quote_chunks(pieces, *match.expand(pieces, 2, 2))[0]
+    assert out.startswith("… We may collect or process the following categories")
+    assert "anonymously" not in out and "Financial information: card numbers." in out
+    whole = match.quote_chunks(pieces, *match.expand(pieces, 0, 2))[0]       # the whole list: the whole intro
+    assert whole.startswith(intro) and "…" not in whole
+    short = match.split_pieces(["We share data with these partners. They include:", "- A: x\n- B: y"])
+    assert match.quote_chunks(short, *match.expand(short, 2, 2))[0].startswith("We share data with these partners.")
 
 
 def test_whole_list_from_its_intro_has_no_marks():
@@ -365,7 +381,7 @@ def test_table_rows_keep_the_header():
     pieces = match.split_pieces(["Delivery charges by zone:",
                                  "- Zone – Days – Charge\n- Pune – 2 – Free\n- Mumbai – 3 – 200\n- Delhi – 6 – 900"])
     out = match.quote_chunks(pieces, *match.expand(pieces, 4, 4))[0]
-    assert out == "Delivery charges by zone:\n\n- Zone – Days – Charge\n…\n- Delhi – 6 – 900"
+    assert out == "Delivery charges by zone:\n\n- Zone – Days – Charge\n\n…\n\n- Delhi – 6 – 900"
     out = match.quote_chunks(pieces, *match.expand(pieces, 2, 2))[0]        # first row: header is right above
     assert out.startswith("Delivery charges by zone:\n\n- Zone – Days – Charge\n- Pune – 2 – Free")
 
