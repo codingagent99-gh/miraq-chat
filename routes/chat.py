@@ -2304,6 +2304,12 @@ def chat():
         # ── Single store_loader fetch for the whole request ──
         store_loader = get_store_loader()
 
+        # Bound before _ft is defined, not just before the typo-correction
+        # block below: _ft reads it, and some turns return through _ft before
+        # that block runs (the document-or-products choice, a document "Show
+        # more" / menu choice). The block fills it in when it runs, as before.
+        _typo_corrections: list = []
+
         def _ft(resp):
             """Local alias: wraps _finalize_turn with address-proposal context and,
             if this turn corrected any misspelled terms, a note about it."""
@@ -2396,11 +2402,6 @@ def chat():
                 "flow_state": FlowState.IDLE.value,
                 "pagination": default_pagination(page),
             }), 200
-
-        # Bound before the typo-correction block below so _ft can always read
-        # it, even when that block's guard condition is False this turn (e.g.
-        # a "__"-prefixed control message) or hasn't run yet.
-        _typo_corrections: list = []
 
         # ── Typo-ambiguity clarification resolution ───────────────────────────
         # Answers a chip we asked last turn ("did you mean X or Y?"). Resolves

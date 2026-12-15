@@ -30,6 +30,8 @@ from collections import Counter
 from typing import List, NamedTuple, Sequence, Tuple
 
 QUOTE_BUDGET = 1600         # chars of quoted text per reply; longer answers continue with "Show more"
+QUOTE_MAX = 2000            # ... but an answer that fits this is sent whole, and the last part of a
+                            # longer one is never a sliver: a small leftover joins the part before it
 WINDOW_BUDGET = 800         # the scores-only window (no LLM): as before, at most this much
 MAX_PIECES = 3              # ... and at most this many pieces
 LONG_PARAGRAPH = 700        # prose longer than this is searched a few sentences at a time
@@ -265,13 +267,18 @@ def _lead_text(piece: Piece) -> str:
 
 
 def quote_chunks(pieces: Sequence[Piece], start: int, end: int, leads: Sequence[int] = (),
-                 budget: int = QUOTE_BUDGET) -> List[str]:
+                 budget: int = QUOTE_BUDGET, max_len: int = QUOTE_MAX) -> List[str]:
     """The run start..end as quote text, word for word, cut into chunks of at
     most `budget` chars between pieces (a single longer piece: between its
     sentences). Text left out at either end of a list or long paragraph is
     marked with OMITTED; `leads` (expand()) come first, then OMITTED. OMITTED
     stands on its own line, a blank line away from list lines, so a markdown
-    list after it still starts a list."""
+    list after it still starts a list.
+
+    `budget` is the size a part aims for; `max_len` what one reply may hold:
+    a whole answer up to max_len is one part, and a leftover that would make
+    a last part on its own joins the part before it when they fit max_len
+    together (no "Show more" that shows one line)."""
     if start > end:
         return []
     lines: List[Tuple[str, str]] = []       # (separator before, text)
@@ -298,15 +305,23 @@ def quote_chunks(pieces: Sequence[Piece], start: int, end: int, leads: Sequence[
     if pieces[end].kind != "para" and _block(pieces, end)[1] > end:
         lines.append(("\n\n" if pieces[end].kind == "item" else " ", OMITTED))
 
-    chunks, cur = [], ""
+    max_len = max(max_len, budget)
+    whole = "".join(f"{sep}{text}" for sep, text in lines)
+    if len(whole) <= max_len:
+        return [whole]
+
+    chunks, joins, cur = [], [], ""            # joins[i]: the separator lost where part i begins
     for sep, text in lines:
         for part in ([text] if len(text) <= budget else _sentence_groups(text, budget)):
             if cur and len(cur) + len(sep) + len(part) > budget:
                 chunks.append(cur)
+                joins.append(sep)
                 cur, sep = part, ""
             else:
                 cur = f"{cur}{sep}{part}" if cur else part
             sep = " "                               # between sentence groups of one long piece
     if cur:
         chunks.append(cur)
+    if len(chunks) > 1 and len(chunks[-2]) + len(joins[-1]) + len(chunks[-1]) <= max_len:
+        chunks[-2:] = [chunks[-2] + joins[-1] + chunks[-1]]
     return chunks

@@ -3,6 +3,7 @@ doc_routing/more.py — the turn after a document answer that offered more:
 
   "Show more"        the next chunk of a quote too long for one reply
   a section heading  from the menu shown for a question about a whole document
+  "More topics"      the menu's next page of section headings
 
 The offer is stashed in conversation.context_data[STASH_KEY] by
 handlers/document_handler.respond() and lives for exactly one turn: resolve()
@@ -26,6 +27,7 @@ logger = get_logger("miraq_chat")
 
 STASH_KEY = "pending_doc_more"
 _MORE_WORDS = {"show more", "more", "continue", "show me more", "read more", "next"}
+_MORE_TOPICS_WORDS = {"more topics", "more", "next", "other topics", "show more topics"}
 
 
 def _norm(text: str) -> str:
@@ -60,10 +62,13 @@ def resolve(*, tenant, store_loader, conversation, user_context: dict, message: 
     if not isinstance(pending, dict):
         return None
     try:
-        from handlers.document_handler import answer_body, more_body, respond
+        from handlers.document_handler import answer_body, menu_page, more_body, respond
         said = _said(message, pending)
         if pending.get("more") and said in _MORE_WORDS:
             return respond(conversation, page, start_time, more_body(pending))
+        if pending.get("menu") and said in _MORE_TOPICS_WORDS:
+            return respond(conversation, page, start_time,
+                           menu_page(pending, int(pending.get("menu_page") or 0) + 1))
         for option in pending.get("menu") or []:
             if _norm(option.get("title")) != said:
                 continue

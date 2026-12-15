@@ -8,8 +8,11 @@ handlers/document_handler.py — replies built from a document passage.
            translates only the text around it). A run longer than one reply
            (policy_search/match.py QUOTE_BUDGET) comes in chunks: the first
            now, the rest one per "Show more" (doc_routing/more.py).
-  menu     a question about a whole document: its section headings as chips;
-           the one chosen is quoted next turn (doc_routing/more.py).
+  menu     a question about a whole document: its section headings as chips,
+           MENU_PAGE at a time with "More topics" for the rest (a WhatsApp
+           list holds 10 rows, Instagram 13 quick replies); the one chosen is
+           quoted next turn (doc_routing/more.py). An opening section whose
+           heading is just the document's title is offered as "Introduction".
   not found  the top passages are about the topic but none of them answers
            the question (doc_routing/pick.py): say so, and offer a person —
            the "Talk to a person" chip is picked up by the human-handoff
@@ -43,7 +46,9 @@ CHOICE_OTHER = "Something else"
 
 CHIP_SHOW_MORE = "Show more"
 _AFTER_ANSWER_CHIPS = ["Browse Products", "Track my order"]
-MENU_MAX = 10       # section chips (a WhatsApp list holds 10 rows)
+MENU_PAGE = 9       # section chips per menu reply, + "More topics": fits a WhatsApp list (10 rows)
+CHIP_MORE_TOPICS = "More topics"
+INTRO_TITLE = "Introduction"
 _NOT_FOUND_CHIPS = ["Talk to a person", "Browse Products"]
 
 
@@ -100,19 +105,41 @@ def more_body(pending: dict) -> dict:
 
 
 def menu_body(doc_title: str, units: list) -> dict:
-    """A question about a whole document: offer its sections."""
+    """A question about a whole document: offer its sections, every one of
+    them, a page at a time (menu_page())."""
     options, seen = [], set()
     for u in units:
         title = " ".join((u.heading or u.title or "").split())
+        if title.casefold() == " ".join(doc_title.split()).casefold():
+            title = INTRO_TITLE             # the opening part, headed by the document's own title
         if title and title.casefold() not in seen:
             seen.add(title.casefold())
             options.append({"title": title, "key": u.key})
-    options = options[:MENU_MAX]
+    return menu_page({"menu": options, "doc": doc_title}, 0)
+
+
+def menu_page(pending: dict, page_no: int) -> dict:
+    """Page page_no of a menu: MENU_PAGE topics, then "More topics" while any
+    are left. A topic from any page can still be typed by name."""
+    options, doc_title = pending["menu"], pending.get("doc") or "document"
+    total = len(options)
+    start = page_no * MENU_PAGE if 0 <= page_no * MENU_PAGE < total else 0
+    shown = options[start:start + MENU_PAGE]
+    end = start + len(shown)
+    if total <= MENU_PAGE:
+        text = f"The {doc_title} covers several topics. Which part would you like to see?"
+    elif start == 0:
+        text = (f"The {doc_title} covers {total} topics ({start + 1}–{end} shown). "
+                f"Which part would you like to see?")
+    else:
+        text = f"More topics in the {doc_title} ({start + 1}–{end} of {total}):"
+    chips = [o["title"] for o in shown] + ([CHIP_MORE_TOPICS] if end < total else [])
     return {
-        "bot_message": f"The {doc_title} covers several topics. Which part would you like to see?",
-        "suggestions": [o["title"] for o in options],
-        "metadata": {"document": {"menu": True, "doc": doc_title, "passages": [o["key"] for o in options]}},
-        "pending": {"menu": options},
+        "bot_message": text,
+        "suggestions": chips,
+        "metadata": {"document": {"menu": True, "doc": doc_title, "passages": [o["key"] for o in shown],
+                                  "topics": total}},
+        "pending": {"menu": options, "doc": doc_title, "menu_page": start // MENU_PAGE},
     }
 
 

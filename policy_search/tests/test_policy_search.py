@@ -114,7 +114,7 @@ def test_long_paragraph_is_searched_and_cut_at_sentences():
     assert len(pieces) > 1 and {p.kind for p in pieces} == {"part"}
     assert " ".join(p.text for p in pieces) == text                 # nothing dropped or reworded
     assert all(p.text.endswith(".") for p in pieces)
-    chunks = match.quote_chunks(pieces, 0, len(pieces) - 1, budget=500)
+    chunks = match.quote_chunks(pieces, 0, len(pieces) - 1, budget=500, max_len=500)
     assert len(chunks) > 1 and all(len(c) <= 500 and c.endswith(".") for c in chunks)
     middle = match.quote_chunks(pieces, 1, 1)[0]
     assert middle.startswith("… ") and middle.endswith(" …")         # part of a paragraph is marked
@@ -394,6 +394,30 @@ def test_scores_run_over_several_items_quotes_the_whole_list():
     assert match.whole_lists(pieces, 6, 6) == (6, 6)                   # prose alone is left alone
 
 
+def _items(n, size):
+    return "\n".join(f"- Item {i}: " + "x" * (size - 10) for i in range(n))
+
+
+def test_answer_a_little_over_the_target_is_one_reply():
+    """Bug 3 (15 Dec): the intro + 7 categories came to just over 1,600 chars
+    and the 7th went behind "Show more". Up to QUOTE_MAX it is one reply."""
+    pieces = match.split_pieces(["We may collect these categories:", _items(7, 240)])
+    total = len(match.quote_chunks(pieces, 0, 7, max_len=10**6)[0])
+    assert match.QUOTE_BUDGET < total <= match.QUOTE_MAX
+    assert len(match.quote_chunks(pieces, 0, 7)) == 1
+
+
+def test_no_tiny_last_part():
+    pieces = match.split_pieces(["Intro:", _items(10, 300)])        # ~3,100 chars: two parts
+    chunks = match.quote_chunks(pieces, 0, 10)
+    assert len(chunks) == 2 and all(len(c) <= match.QUOTE_MAX for c in chunks)
+    assert len(chunks[-1]) > 300                                       # never one line on its own
+    lines = [ln for c in chunks for ln in c.split("\n") if ln.startswith("- ")]
+    assert lines == [p.text for p in pieces if p.kind == "item"]       # every item, once, in order
+    long = match.split_pieces(["Intro:", _items(20, 300)])            # ~6,100 chars: still split
+    assert len(match.quote_chunks(long, 0, 20)) >= 3
+
+
 def test_table_rows_keep_the_header():
     pieces = match.split_pieces(["Delivery charges by zone:",
                                  "- Zone – Days – Charge\n- Pune – 2 – Free\n- Mumbai – 3 – 200\n- Delhi – 6 – 900"])
@@ -406,7 +430,7 @@ def test_table_rows_keep_the_header():
 def test_chunks_split_between_pieces_never_inside_one():
     items = "\n".join(f"- Item {i}: " + "words " * 30 for i in range(12))
     pieces = match.split_pieces(["Our list:", items])
-    chunks = match.quote_chunks(pieces, 0, len(pieces) - 1, budget=600)
+    chunks = match.quote_chunks(pieces, 0, len(pieces) - 1, budget=600, max_len=600)
     assert len(chunks) > 1 and all(len(c) <= 600 for c in chunks)
     lines = [ln for c in chunks for ln in c.split("\n") if ln.startswith("- ")]
     assert lines == [p.text for p in pieces if p.kind == "item"]             # every item, whole, in order

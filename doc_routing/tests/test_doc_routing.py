@@ -743,13 +743,53 @@ def test_question_about_a_whole_document_gets_a_menu(app, privacy_tenant):
     data = _ask(app, privacy_tenant, "tell me about your privacy policy", whole, conv=conv)
     assert data["metadata"]["document"]["menu"] is True and "Which part" in data["bot_message"]
     chips = data["suggestions"]
-    assert "Contact" in chips and "Personal Information Sources" in chips and len(chips) <= H.MENU_MAX
+    assert "Contact" in chips and "Personal Information Sources" in chips and len(chips) <= H.MENU_PAGE
     assert not any("Refund" in c for c in chips)                      # only that document's sections
+    assert chips[0] == "Introduction" and "Privacy policy" not in chips   # opening part, titled as the doc
+    intro = _follow_up(app, privacy_tenant, conv, "Introduction")
+    assert _quote(intro).startswith("**Privacy policy**") and "Last updated" in _quote(intro)
+    data = _ask(app, privacy_tenant, "tell me about your privacy policy", whole, conv=conv)
+    chips = data["suggestions"]
     nxt = _follow_up(app, privacy_tenant, conv, "personal information sources")
     assert _quote(nxt).startswith("**Personal Information Sources**") and "From our partners" in _quote(nxt)
     data = _ask(app, privacy_tenant, "tell me about your privacy policy", whole, conv=conv)
     nxt = _follow_up(app, privacy_tenant, conv, str(chips.index("Contact") + 1))
     assert "help@tilehouse.test" in _quote(nxt)
+
+
+BIG_POLICY = {
+    "kind": "privacy", "page_id": 9, "title": "Privacy policy", "url": "https://shop.test/policies/privacy-policy",
+    "modified_gmt": None, "faq": [],
+    "sections": [{"title": "Privacy policy", "heading": "Privacy policy", "paragraphs": ["Last updated: today."]}]
+    + [{"title": f"Topic {i:02d}", "heading": f"Topic {i:02d}",
+        "paragraphs": [f"Topic {i:02d} explains how we handle the case number {i} for every shopper."]}
+       for i in range(1, 14)],
+}
+
+
+def test_menu_shows_every_topic_a_page_at_a_time(app, tenant):
+    """A 14-section policy (like the store's, 15 Dec): every topic reachable on
+    every channel, 9 per page + "More topics" (a WhatsApp list holds 10 rows)."""
+    rows = tenant._state["rows"] + [BIG_POLICY]
+    tenant._state.update(rows=rows, sig=_sig(rows, "big"))
+    conv = _conv()
+
+    def whole(message, matches):
+        return pick.Pick("document", next(i for i, m in enumerate(matches) if m.unit.doc_title == "Privacy policy"))
+    first = _ask(app, tenant, "what is your privacy policy", whole, conv=conv)
+    assert "covers 14 topics (1–9 shown)" in first["bot_message"]
+    assert first["suggestions"][:2] == ["Introduction", "Topic 01"]
+    assert len(first["suggestions"]) == H.MENU_PAGE + 1 and first["suggestions"][-1] == "More topics"
+    second = _follow_up(app, tenant, conv, "More topics")
+    assert "(10–14 of 14)" in second["bot_message"]
+    assert second["suggestions"] == ["Topic 09", "Topic 10", "Topic 11", "Topic 12", "Topic 13"]
+    shown = first["suggestions"][:-1] + second["suggestions"]
+    assert len(shown) == 14 == len(set(shown))                        # every topic, none twice
+    nxt = _follow_up(app, tenant, conv, "5")                         # a number counts on the page shown
+    assert _quote(nxt).startswith("**Topic 13**")
+    _ask(app, tenant, "what is your privacy policy", whole, conv=conv)
+    nxt = _follow_up(app, tenant, conv, "topic 12")                  # a topic from page 2, typed on page 1
+    assert _quote(nxt).startswith("**Topic 12**")
 
 
 def test_menu_choice_for_a_deleted_document_carries_on(app, privacy_tenant):
