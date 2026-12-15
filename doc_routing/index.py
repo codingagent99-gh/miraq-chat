@@ -6,7 +6,9 @@ Both sides are embedded with the same model (embed_service), so their
 similarity scores are directly comparable:
 
   DocIndex       one vector per passage title (section heading / FAQ question)
-                 and one per paragraph ("<title>\\n<paragraph>")
+                 and one per piece ("<title>\\n<piece>"): a prose paragraph,
+                 one line of a list or table, or a few sentences of a very
+                 long paragraph (policy_search/match.py split_pieces)
   CatalogIndex   one vector per catalog phrase: category, tag and attribute
                  value names, and product names (newest first, capped)
 
@@ -17,11 +19,12 @@ the store's own documents and catalog.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from dataclasses import replace
 from typing import List, Optional, Tuple
 
 from doc_routing import config
 from doc_routing.units import Unit
-from policy_search.match import BM25, pick_window
+from policy_search.match import BM25, Piece, expand, pick_window, split_pieces
 from utils import embed_client
 
 
@@ -29,18 +32,31 @@ from utils import embed_client
 class DocMatch:
     unit: Unit
     d: float                    # best meaning-based similarity of the question to this passage
-    paragraphs: List[str]       # the continuous run to quote
+    pieces: List[Piece]         # the passage as searched/quoted pieces (split_pieces)
+    span: tuple                 # (first, last, leads): the pieces to quote — match.py expand()
     top_titles: List[str]       # best few passages, for the tie-breaker prompt
     peak: float = 0.0           # how far the best passage stands out: d - median over all passages
+    others: tuple = ()          # the next best passages (DocMatch each), for doc_routing/pick.py
+
+    def with_run(self, first: int, last: int) -> "DocMatch":
+        """The same passage quoting pieces first..last instead (doc_routing/pick.py)."""
+        return replace(self, span=expand(self.pieces, first, last), others=())
+
+    def whole(self) -> "DocMatch":
+        return self.with_run(0, len(self.pieces) - 1)
 
 
 class DocIndex:
     def __init__(self, units: List[Unit], vectors, rows: List[Tuple[int, int]]):
         self.units = units
         self.vectors = vectors              # (R, dim), L2-normalised
-        self.rows = rows                    # row -> (unit index, paragraph index | -1 for the title)
+        self.rows = rows                    # row -> (unit index, piece index | -1 for the title)
+        self.pieces = [split_pieces(u.paragraphs) for u in units]
         self._para_rows = [r for r, (_, p) in enumerate(rows) if p >= 0]
-        self._bm25 = BM25([units[u].paragraphs[p] for u, p in (rows[r] for r in self._para_rows)])
+        # the title goes in with each piece, as it does for the vectors (texts_for):
+        # a "Contact" section whose text is only "Email: …" still matches "contact"
+        self._bm25 = BM25([f"{units[u].title}\n{self.pieces[u][p].text}"
+                           for u, p in (rows[r] for r in self._para_rows)])
 
     @staticmethod
     def texts_for(units: List[Unit]) -> Tuple[List[str], List[Tuple[int, int]]]:
@@ -48,8 +64,8 @@ class DocIndex:
         for ui, u in enumerate(units):
             texts.append(u.title)
             rows.append((ui, -1))
-            for pi, p in enumerate(u.paragraphs):
-                texts.append(f"{u.title}\n{p}")
+            for pi, p in enumerate(split_pieces(u.paragraphs)):
+                texts.append(f"{u.title}\n{p.text}")
                 rows.append((ui, pi))
         return texts, rows
 
@@ -63,6 +79,12 @@ class DocIndex:
         if vecs is None:
             return None
         return cls(units, vecs, rows)
+
+    def match_for(self, ui: int) -> DocMatch:
+        """A whole passage, as a match: a section the shopper chose from a menu."""
+        pieces = self.pieces[ui]
+        return DocMatch(unit=self.units[ui], d=0.0, pieces=pieces,
+                        span=expand(pieces, 0, len(pieces) - 1), top_titles=[])
 
     def title_rows(self) -> List[int]:
         return [r for r, (_, p) in enumerate(self.rows) if p < 0]
@@ -108,23 +130,29 @@ class DocIndex:
 
         combined = unit_sim + bw * unit_bonus
         combined[~visible] = -np.inf
-        order = [u for u in np.argsort(-combined) if visible[u]]
-        best_u = int(order[0])
-        unit = self.units[best_u]
+        order = [int(u) for u in np.argsort(-combined) if visible[u]]
 
-        para_scores = [0.0] * len(unit.paragraphs)
-        for r, (u, p) in enumerate(self.rows):
-            if u == best_u and p >= 0:
-                para_scores[p] = float(sims[r]) + bw * para_bonus.get(r, 0.0)
-        # the passage title matching (an FAQ question) speaks for its whole answer
-        paragraphs = pick_window(unit.paragraphs, para_scores)
+        def window(ui: int) -> tuple:
+            pieces = self.pieces[ui]
+            piece_scores = [0.0] * len(pieces)
+            for r, (u, p) in enumerate(self.rows):
+                if u == ui and p >= 0:
+                    piece_scores[p] = float(sims[r]) + bw * para_bonus.get(r, 0.0)
+            # the passage title matching (an FAQ question) speaks for its whole answer
+            return expand(pieces, *pick_window(pieces, piece_scores))
 
         top_titles = []
         for u in order[:3]:
-            t = self.units[int(u)]
+            t = self.units[u]
             top_titles.append(f"{t.doc_title}: {t.title}")
-        return DocMatch(unit=unit, d=float(unit_sim[best_u]), paragraphs=paragraphs, top_titles=top_titles,
-                        peak=float(unit_sim[best_u] - np.median(unit_sim[visible])))
+        median = float(np.median(unit_sim[visible]))
+
+        def match(ui: int, others: tuple = ()) -> DocMatch:
+            return DocMatch(unit=self.units[ui], d=float(unit_sim[ui]), pieces=self.pieces[ui],
+                            span=window(ui), top_titles=top_titles,
+                            peak=float(unit_sim[ui]) - median, others=others)
+
+        return match(order[0], tuple(match(u) for u in order[1:3]))
 
 
 def catalog_phrases(loader, limit: int = None) -> List[str]:

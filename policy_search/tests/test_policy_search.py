@@ -108,10 +108,16 @@ def test_loader_fails_safe(tmp_path, monkeypatch):
 
 # ── quoting ──────────────────────────────────────────────────────────────────
 
-def test_long_paragraph_is_trimmed_at_sentence():
+def test_long_paragraph_is_searched_and_cut_at_sentences():
     text = ("This sentence is about data. " * 60).strip()
-    out = match._trim(text, 200)
-    assert len(out) <= 202 and out.endswith("…") and out[:-2].endswith(".")
+    pieces = match.split_pieces([text])
+    assert len(pieces) > 1 and {p.kind for p in pieces} == {"part"}
+    assert " ".join(p.text for p in pieces) == text                 # nothing dropped or reworded
+    assert all(p.text.endswith(".") for p in pieces)
+    chunks = match.quote_chunks(pieces, 0, len(pieces) - 1, budget=500)
+    assert len(chunks) > 1 and all(len(c) <= 500 and c.endswith(".") for c in chunks)
+    middle = match.quote_chunks(pieces, 1, 1)[0]
+    assert middle.startswith("… ") and middle.endswith(" …")         # part of a paragraph is marked
 
 
 # ── Word (.docx) source and build-if-missing ─────────────────────────────────
@@ -313,31 +319,64 @@ def test_typed_bullets_become_one_list():
         "We may also share with a buyer."]
 
 
-def _window(paragraphs, query):
-    scores = match.BM25(paragraphs).scores(query)
-    return match.pick_window(paragraphs, scores)
+def _window(paragraphs, query, max_pieces=match.MAX_PIECES):
+    pieces = match.split_pieces(paragraphs)
+    scores = match.BM25([p.text for p in pieces]).scores(query)
+    span = match.expand(pieces, *match.pick_window(pieces, scores, max_pieces=max_pieces))
+    return match.quote_chunks(pieces, *span)[0]
 
 
-def test_lead_in_always_brings_its_whole_list():
-    paras = ["We share personal information only as needed to run MiraQ:",
-             "- Mistral AI: AI help.\n- BigRock: hosts our servers.\n- Cloudflare: delivers traffic.",
-             "We may also share information with a buyer if our business is sold."]
-    out = _window(paras, "do you share my information with bigrock")
-    assert out[:2] == paras[:2]                     # never just the BigRock line
+SHARING = ["We share personal information only as needed to run MiraQ:",
+           "- Mistral AI: AI help.\n- BigRock: hosts our servers.\n- Cloudflare: delivers traffic.",
+           "We may also share information with a buyer if our business is sold."]
+
+
+def test_part_of_a_list_keeps_its_intro_and_is_marked():
+    """One item may be quoted on its own, but never so it reads as the whole
+    list: the line introducing the list comes too, and "…" marks what's left out."""
+    pieces = match.split_pieces(SHARING)
+    k = next(i for i, p in enumerate(pieces) if "BigRock" in p.text)
+    out = match.quote_chunks(pieces, *match.expand(pieces, k, k))[0]
+    assert out == ("We share personal information only as needed to run MiraQ:\n\n…\n"
+                   "- BigRock: hosts our servers.\n…")
+
+
+def test_whole_list_from_its_intro_has_no_marks():
+    pieces = match.split_pieces(SHARING)
+    out = match.quote_chunks(pieces, *match.expand(pieces, 0, 0))[0]
+    assert out == SHARING[0] + "\n\n" + SHARING[1] and "…" not in out     # ":" brings the whole list
 
 
 def test_quote_reaches_back_to_the_list_above_the_best_hit():
     paras = ["- Chats: deleted after 30 days.\n- Logs: deleted after 30 days.",
              "We may keep information longer where the law requires it."]
-    assert _window(paras, "how long do you keep my chats") == paras
+    assert _window(paras, "how long do you keep my chats") == "\n\n".join(paras)
 
 
 def test_quote_is_one_continuous_run_within_budget():
     paras = [f"Paragraph {i} about topic {'retention' if i in (3, 5) else 'other'}." for i in range(8)]
-    out = _window(paras, "retention")
-    pos = [paras.index(p) for p in out]
-    assert pos == list(range(pos[0], pos[0] + len(pos)))
-    assert 1 <= len(out) <= 3 and sum(map(len, out)) <= 800
+    pieces = match.split_pieces(paras)
+    scores = match.BM25(paras).scores("retention")
+    first, last = match.pick_window(pieces, scores)
+    assert 3 <= first <= last <= 5 and last - first < 3
+
+
+def test_table_rows_keep_the_header():
+    pieces = match.split_pieces(["Delivery charges by zone:",
+                                 "- Zone – Days – Charge\n- Pune – 2 – Free\n- Mumbai – 3 – 200\n- Delhi – 6 – 900"])
+    out = match.quote_chunks(pieces, *match.expand(pieces, 4, 4))[0]
+    assert out == "Delivery charges by zone:\n\n- Zone – Days – Charge\n…\n- Delhi – 6 – 900"
+    out = match.quote_chunks(pieces, *match.expand(pieces, 2, 2))[0]        # first row: header is right above
+    assert out.startswith("Delivery charges by zone:\n\n- Zone – Days – Charge\n- Pune – 2 – Free")
+
+
+def test_chunks_split_between_pieces_never_inside_one():
+    items = "\n".join(f"- Item {i}: " + "words " * 30 for i in range(12))
+    pieces = match.split_pieces(["Our list:", items])
+    chunks = match.quote_chunks(pieces, 0, len(pieces) - 1, budget=600)
+    assert len(chunks) > 1 and all(len(c) <= 600 for c in chunks)
+    lines = [ln for c in chunks for ln in c.split("\n") if ln.startswith("- ")]
+    assert lines == [p.text for p in pieces if p.kind == "item"]             # every item, whole, in order
 
 
 def test_bm25_needs_no_stopword_list():

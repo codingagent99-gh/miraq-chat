@@ -2347,6 +2347,19 @@ def chat():
                 message = _doc_value          # their original question, as a shopping request
                 _skip_doc_routing = True
 
+        # ── Document answer continued ──────────────────────────────────────
+        # Last turn's document reply offered "Show more" or a menu of sections
+        # (doc_routing/more.py). One turn only: anything else carries on below.
+        if not _skip_doc_routing and user_context.get("pending_doc_more"):
+            from doc_routing.more import resolve as resolve_doc_more
+            _more_resp = resolve_doc_more(
+                tenant=getattr(g, "tenant", None), store_loader=store_loader,
+                conversation=conversation, user_context=user_context, message=message,
+                page=page, start_time=start_time,
+            )
+            if _more_resp is not None:
+                return _ft(_more_resp)
+
         # ── Bare cancel in IDLE / AWAITING_ANYTHING_ELSE ──────────────────────
         # conversation_flow's escape hatch deliberately skips these two states,
         # and they are exactly the two states where typo correction runs — so

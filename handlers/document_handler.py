@@ -1,18 +1,28 @@
 """
 handlers/document_handler.py — replies built from a document passage.
 
-  answer   intro + the passage heading (or FAQ question) and its best 1–3
-           paragraphs word for word + a "Read more" link when the document
-           has a page. The quote stays in the document's own words in every
-           language: metadata.verbatim (translation/turn.py translates only
-           the text around it).
+  answer   intro + the passage heading (or FAQ question) and the run of it
+           that answers the question, word for word + a "Read more" link when
+           the document has a page. The quote stays in the document's own
+           words in every language: metadata.verbatim (translation/turn.py
+           translates only the text around it). A run longer than one reply
+           (policy_search/match.py QUOTE_BUDGET) comes in chunks: the first
+           now, the rest one per "Show more" (doc_routing/more.py).
+  menu     a question about a whole document: its section headings as chips;
+           the one chosen is quoted next turn (doc_routing/more.py).
+  not found  the top passages are about the topic but none of them answers
+           the question (doc_routing/pick.py): say so, and offer a person —
+           the "Talk to a person" chip is picked up by the human-handoff
+           check (WhatsApp link on the web, in-chat handoff on Instagram).
   choice   the message fits a document AND products: ask the shopper which
            they meant. Fixed button labels (see no_results_choice_handler for
            why labels must not carry variable text); the answer is stashed in
            conversation.context_data["pending_doc_choice"] and resolved next
            turn by doc_routing/choice.py.
 
-Session commit is the caller's job (_finalize_turn).
+A body's "pending" (more chunks, or a menu) is stashed by respond() in
+conversation.context_data for the next turn; any document reply without one
+clears an older stash. Session commit is the caller's job (_finalize_turn).
 """
 
 from __future__ import annotations
@@ -31,7 +41,10 @@ CHOICE_DOCUMENT = "What it says"
 CHOICE_PRODUCTS = "Show products"
 CHOICE_OTHER = "Something else"
 
+CHIP_SHOW_MORE = "Show more"
 _AFTER_ANSWER_CHIPS = ["Browse Products", "Track my order"]
+MENU_MAX = 10       # section chips (a WhatsApp list holds 10 rows)
+_NOT_FOUND_CHIPS = ["Talk to a person", "Browse Products"]
 
 
 def _host(url: str) -> str:
@@ -39,7 +52,15 @@ def _host(url: str) -> str:
     return (host[4:] if host.startswith("www.") else host) or "more"
 
 
+def _with_more(body: dict, rest: list, heading: str, document: dict) -> dict:
+    if rest:
+        body["suggestions"] = [CHIP_SHOW_MORE] + list(_AFTER_ANSWER_CHIPS)
+        body["pending"] = {"more": rest, "heading": heading, "document": document}
+    return body
+
+
 def answer_body(match) -> dict:
+    from policy_search.match import quote_chunks
     u = match.unit
     if u.is_faq:
         intro = "Here's the answer from the store's FAQ:"
@@ -47,16 +68,62 @@ def answer_body(match) -> dict:
         intro = f"Here's what the store's {u.doc_title} says:"
     else:
         intro = f"Here's what the {u.doc_title} says:"
-    quote = f"**{u.heading}**\n\n" + "\n\n".join(match.paragraphs)
+    first, last, leads = match.span
+    chunks = quote_chunks(match.pieces, first, last, leads) or [""]
+    quote = f"**{u.heading}**\n\n{chunks[0]}"
     parts = [intro, quote]
-    meta = {"document": {"source": u.source, "doc": u.doc_title, "passage": u.key,
-                         "faq": u.is_faq, "similarity": round(match.d, 3)},
+    document = {"source": u.source, "doc": u.doc_title, "passage": u.key}
+    meta = {"document": {**document, "faq": u.is_faq, "similarity": round(match.d, 3),
+                         "pieces": [first, last], "parts": len(chunks)},
             "verbatim": quote}
     if u.link:
         parts.append(f"Read more: [{_host(u.page_url or u.link)}]({u.link})")
         meta["document"]["button"] = {"label": f"Read the {u.doc_title}"[:60], "short": "Read more",
                                       "url": u.link}
-    return {"bot_message": "\n\n".join(parts), "suggestions": list(_AFTER_ANSWER_CHIPS), "metadata": meta}
+        document["link"] = u.link
+    body = {"bot_message": "\n\n".join(parts), "suggestions": list(_AFTER_ANSWER_CHIPS), "metadata": meta}
+    return _with_more(body, chunks[1:], u.heading, document)
+
+
+def more_body(pending: dict) -> dict:
+    """The next chunk of a quote that didn't fit one reply."""
+    rest = list(pending.get("more") or [])
+    document = dict(pending.get("document") or {})
+    quote = f"**{pending.get('heading') or ''}** (continued)\n\n{rest[0]}"
+    meta = {"document": {**{k: v for k, v in document.items() if k != "link"}, "continued": True},
+            "verbatim": quote}
+    parts = [quote]
+    if not rest[1:] and document.get("link"):
+        parts.append(f"Read more: [{_host(document['link'])}]({document['link']})")
+    body = {"bot_message": "\n\n".join(parts), "suggestions": list(_AFTER_ANSWER_CHIPS), "metadata": meta}
+    return _with_more(body, rest[1:], pending.get("heading") or "", document)
+
+
+def menu_body(doc_title: str, units: list) -> dict:
+    """A question about a whole document: offer its sections."""
+    options, seen = [], set()
+    for u in units:
+        title = " ".join((u.heading or u.title or "").split())
+        if title and title.casefold() not in seen:
+            seen.add(title.casefold())
+            options.append({"title": title, "key": u.key})
+    options = options[:MENU_MAX]
+    return {
+        "bot_message": f"The {doc_title} covers several topics. Which part would you like to see?",
+        "suggestions": [o["title"] for o in options],
+        "metadata": {"document": {"menu": True, "doc": doc_title, "passages": [o["key"] for o in options]}},
+        "pending": {"menu": options},
+    }
+
+
+def not_found_body(match) -> dict:
+    passages = [match.unit.key] + [m.unit.key for m in match.others]
+    return {
+        "bot_message": ("I couldn't find an answer to that in the store's information pages. "
+                        "Our team can help you with it directly."),
+        "suggestions": list(_NOT_FOUND_CHIPS),
+        "metadata": {"document": {"not_found": True, "passages": passages}},
+    }
 
 
 def choice_body(match) -> dict:
@@ -70,6 +137,15 @@ def choice_body(match) -> dict:
 
 
 def respond(conversation, page, start_time, body: dict):
+    from doc_routing import more as more_mod
+    pending = body.get("pending")
+    if pending:
+        pending = {**pending, "chips": list(body.get("suggestions") or [])}
+    ctx = more_mod.stash(conversation.context_data, pending)
+    if ctx != (conversation.context_data or {}):
+        from sqlalchemy.orm.attributes import flag_modified
+        conversation.context_data = ctx
+        flag_modified(conversation, "context_data")
     meta = dict(body.get("metadata") or {})
     meta["response_time_ms"] = round((time.time() - start_time) * 1000)
     payload = {

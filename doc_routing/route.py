@@ -23,6 +23,11 @@ Order:
        x < threshold - band  products     -> None (normal flow)
        otherwise             unsure       -> Mistral (tiebreak.py) decides
   5. shadow: log what would have happened, return None.
+  6. on, document or both: Mistral picks what to quote from the top 3
+     passages, down to the lines (pick.py) — the best-scoring one can be a
+     passage that only mentions the topic. None answers -> say so and offer
+     a person ("both": the shopping flow answers instead). A question about a
+     whole document -> a menu of its sections (more.py).
 
 Never raises: any error is logged and the message carries on as normal.
 """
@@ -88,6 +93,48 @@ def _hidden_for(ctx, message: str):
     return frozenset(hidden)
 
 
+def _picked(tenant, ctx, message: str, match):
+    """What to quote: ("lines", match with its run), ("none", None) when no
+    passage answers, or ("document", match) for a question about the whole
+    document. Mistral chooses among the top 3 (pick.py); LLM off or failed ->
+    the best-scoring passage and its scores' run, as before."""
+    from doc_routing import pick as pk
+    from doc_routing import tiebreak as tb
+    candidates = (match,) + tuple(match.others)
+    keys = tuple(c.unit.key for c in candidates)
+    memo_key = ("pick", getattr(tenant, "db_name", None) or getattr(tenant, "license_id", None),
+                ctx.doc_key, ctx.hidden_units, keys, tb.normalise(message))
+    choice = pk.remembered(memo_key)
+    how = "llm, remembered"
+    if choice is None:
+        choice, how = pk.pick(message, candidates), "llm"
+        if choice is not None:
+            pk.remember(memo_key, choice)
+    if choice is None:
+        logger.info(f"DocRoute[on]: passage kept (llm unavailable) | {keys[0]} pieces={match.span[:2]}")
+        return "lines", match
+    if choice.kind == "none":
+        logger.info(f"DocRoute[on]: passage none answers ({how}) | candidates={list(keys)}")
+        return "none", None
+    picked = candidates[choice.passage]
+    if choice.kind == "document":
+        logger.info(f"DocRoute[on]: whole document {picked.unit.doc_title!r} ({how}) | "
+                    f"candidates={list(keys)}")
+        return "document", picked
+    if choice.first >= 0:
+        picked = picked.with_run(choice.first, choice.last)
+    logger.info(f"DocRoute[on]: passage {picked.unit.key} pieces={picked.span[:2]} ({how}) | "
+                f"candidates={list(keys)}")
+    return "lines", picked
+
+
+def _sections_of(ctx, unit, hidden) -> list:
+    """The document's passages, in order, for a menu: [(index, unit)]."""
+    prefix = unit.key.rsplit(":", 1)[0] + ":"
+    return [(i, u) for i, u in enumerate(ctx.docs.units)
+            if u.key.startswith(prefix) and i not in hidden]
+
+
 def route_documents(*, tenant, store_loader, conversation, message, intent, entities, confidence,
                     flow_state, page, start_time):
     try:
@@ -142,15 +189,28 @@ def route_documents(*, tenant, store_loader, conversation, message, intent, enti
             f"classifier={getattr(intent, 'value', intent)}@{confidence:.2f} | "
             f"passage={match.unit.key if match else None} | catalog={cat_top[:1]}"
         )
-        if mode != "on" or match is None:
+        if mode != "on" or match is None or decision not in ("document", "both"):
             return None
 
-        from handlers.document_handler import answer_body, choice_body, respond
+        from handlers.document_handler import answer_body, choice_body, menu_body, not_found_body, respond
+        kind, picked = _picked(tenant, ctx, message, match)
+        if kind == "none":                  # none of the top passages answers it
+            if decision == "both":          # products are the other reading: the shopping flow answers
+                return None
+            return respond(conversation, page, start_time, not_found_body(match))
+        body = None
+        if kind == "document":
+            sections = _sections_of(ctx, picked.unit, _hidden_for(ctx, message))
+            if len(sections) > 1:
+                body = menu_body(picked.unit.doc_title, [u for _, u in sections])
+            else:                           # one section only: quote it, with Show more
+                picked = picked.whole()
+        match = picked
+        body = body or answer_body(match)
         if decision == "document":
-            return respond(conversation, page, start_time, answer_body(match))
+            return respond(conversation, page, start_time, body)
         if decision == "both":
-            conversation.context_data = choice_mod.stash(conversation.context_data, message,
-                                                         answer_body(match))
+            conversation.context_data = choice_mod.stash(conversation.context_data, message, body)
             from sqlalchemy.orm.attributes import flag_modified
             flag_modified(conversation, "context_data")
             return respond(conversation, page, start_time, choice_body(match))

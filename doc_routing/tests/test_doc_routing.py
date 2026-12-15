@@ -29,13 +29,13 @@ import pytest
 from flask import Flask, g
 
 from doc_routing import calibrate as cal_mod
-from doc_routing import choice, config, context, miraq_docs, route, tiebreak
+from doc_routing import choice, config, context, miraq_docs, more, pick, route, tiebreak
 from doc_routing.index import CatalogIndex, DocIndex, catalog_phrases
 from doc_routing.units import miraq_units, store_units
 from handlers import document_handler as H
 from policy_search import document
 from policy_search import source as src_mod
-from policy_search.match import tokens
+from policy_search.match import split_pieces, tokens
 from store_docs.parse import parse_page
 from utils import embed_client
 
@@ -86,6 +86,19 @@ def _embedder(monkeypatch):
     context.reset_for_tests()
     yield calls
     context.reset_for_tests()
+
+
+_REAL_PICK = pick.pick
+
+
+@pytest.fixture(autouse=True)
+def _no_pick(monkeypatch):
+    """No real Mistral call for the passage pick: by default it is 'unavailable'
+    (the best-scoring passage is quoted, as before). Tests that need it set their own."""
+    monkeypatch.setattr(pick, "pick", lambda message, units: None)
+    pick._cache.clear()
+    yield
+    pick._cache.clear()
 
 
 # ── fixtures: our policy, a store's pages, a tile catalog ────────────────────
@@ -267,8 +280,8 @@ def test_best_passage(built, q, key):
     docs, _, _ = built
     m = docs.best(q, fake_embed([q])[0])
     assert m is not None and m.unit.key.startswith(key), (q, m and m.unit.key)
-    pos = [m.unit.paragraphs.index(p) for p in m.paragraphs]
-    assert pos == list(range(pos[0], pos[0] + len(pos)))          # one continuous, word-for-word run
+    first, last, _ = m.span
+    assert 0 <= first <= last < len(m.pieces)                       # one continuous run of pieces
     assert len(m.top_titles) <= 3 and f"{m.unit.doc_title}: {m.unit.title}" in m.top_titles
 
 
@@ -563,6 +576,375 @@ def test_tiebreak(monkeypatch):
     assert tiebreak.tiebreak("x", [], []) is None
 
 
+# ── what to quote, in any document format (pick.py, match.py pieces) ─────────
+#
+# Stores' documents come in many shapes. Each shape stresses a different step:
+# labelled lists (one item vs the whole list), unlabelled lists after an intro
+# line, mostly prose, bold text used as sub-headings, mixed heading levels,
+# question headings, Word tables and numbered lists, documents with no
+# headings, very long paragraphs. Every parser gives the same
+# sections -> paragraphs -> "- " lines shape, and these tests run the real
+# parsers on each shape, so a fix for one shape can't quietly break another.
+
+SHOPIFY_PRIVACY = ("privacy", "shopify_privacy", "Privacy policy", "https://shop.test/policies/privacy-policy")
+WOO_REFUND = ("refunds", "woo_refund", "Refund and Returns Policy", "https://shop.test/refund_returns/")
+
+
+@pytest.fixture(autouse=True)
+def _no_flag_modified(monkeypatch):
+    """Test conversations are plain objects, not SQLAlchemy rows."""
+    import sqlalchemy.orm.attributes as sa_attr
+    monkeypatch.setattr(sa_attr, "flag_modified", lambda obj, key: None)
+
+
+@pytest.fixture()
+def privacy_tenant(tenant):
+    rows = tenant._state["rows"] + [_page(*SHOPIFY_PRIVACY), _page(*WOO_REFUND)]
+    tenant._state.update(rows=rows, sig=_sig(rows, "p1"))
+    return tenant
+
+
+def _line(match, phrase):
+    for i, p in enumerate(match.pieces):
+        if phrase in p.text:
+            return i
+    raise AssertionError(f"{phrase!r} not in {match.unit.key}")
+
+
+def _choose(heading, first=None, last=None, seen=None):
+    """A stand-in for Mistral: quote `heading`'s pieces from the one containing
+    `first` to the one containing `last` (both None: the scores' choice)."""
+    def fake(message, matches):
+        if seen is not None:
+            seen.append([m.unit.heading for m in matches])
+        for i, m in enumerate(matches):
+            if m.unit.heading == heading:
+                if first is None:
+                    return pick.Pick("lines", i)
+                return pick.Pick("lines", i, _line(m, first), _line(m, last or first))
+        raise AssertionError(f"{heading!r} not among {[m.unit.heading for m in matches]}")
+    return fake
+
+
+def _ask(app, tenant, message, fake, conv=None, **kw):
+    loader = FakeLoader()
+    _ready(tenant, loader)
+    import doc_routing.pick as pick_mod
+    pick_mod_pick = pick_mod.pick
+    try:
+        pick_mod.pick = fake
+        return _call(app, tenant, loader, message, conv=conv, **kw)
+    finally:
+        pick_mod.pick = pick_mod_pick
+
+
+def _quote(data):
+    return data["metadata"]["verbatim"]
+
+
+# Shopify-style privacy policy: lists whose items start with a label
+
+def test_contact_question_quotes_the_contact_section(app, privacy_tenant):
+    seen = []
+    data = _ask(app, privacy_tenant, "can you show me contact details",
+                _choose("Contact", "help@tilehouse.test", seen=seen))
+    assert data["intent"] == "document_question"
+    assert "help@tilehouse.test" in _quote(data) and _quote(data).startswith("**Contact**")
+    assert len(seen[0]) == 3 and "Contact" in seen[0]                 # Contact reached the top 3
+
+
+def test_one_item_of_a_list_is_quoted_alone(app, privacy_tenant):
+    data = _ask(app, privacy_tenant, "what financial information do you collect from customers",
+                _choose("Personal Information We Collect or Process", "Financial information"))
+    q = _quote(data)
+    assert "Financial information including credit card" in q and "other payment details" in q
+    assert "Contact details" not in q and "Usage information" not in q
+    assert "following categories of personal information:\n\n…\n- Financial" in q and q.endswith("…")
+
+
+def test_whole_list_question_gets_every_item(app, privacy_tenant):
+    data = _ask(app, privacy_tenant, "what type of personal information do you collect from customers",
+                _choose("Personal Information We Collect or Process", "By personal information", "Usage information"))
+    q = _quote(data)
+    for label in ("Contact details", "Financial information", "Account information", "Transaction information",
+                  "Communications with us", "Device information", "Usage information"):
+        assert f"- {label}" in q
+    assert "…" not in q and "Show more" not in data["suggestions"]   # fits one reply
+
+
+def test_lookalike_sections_are_told_apart(app, privacy_tenant):
+    data = _ask(app, privacy_tenant, "from where do you collect customers personal information",
+                _choose("Personal Information Sources", "following sources", "partners or other third parties"))
+    q = _quote(data)
+    assert q.startswith("**Personal Information Sources**")
+    assert all(s in q for s in ("Directly from you", "Automatically through the Services",
+                                "From our service providers", "From our partners"))
+    assert "Financial information" not in q
+
+
+def test_security_question_gets_only_that_purpose(app, privacy_tenant):
+    data = _ask(app, privacy_tenant, "how do you use personal information for security and fraud prevention",
+                _choose("How We Use Your Personal Information", "Security and Fraud Prevention"))
+    q = _quote(data)
+    assert "authenticate your account" in q and "secure our services" in q
+    assert "Marketing and Advertising" not in q and "Provide, Tailor" not in q
+
+
+def test_long_answer_continues_with_show_more(app, privacy_tenant):
+    conv = _conv()
+    data = _ask(app, privacy_tenant, "how do you use my personal information",
+                _choose("How We Use Your Personal Information", "following purposes", "Legal Reasons"), conv=conv)
+    assert data["suggestions"][0] == "Show more" and data["metadata"]["document"]["parts"] == 2
+    assert len(_quote(data)) <= 1600 + 60 and "Read more" in data["bot_message"]
+    pending = conv.context_data[more.STASH_KEY]
+    assert pending["more"] and pending["chips"][0] == "Show more"
+    nxt = _follow_up(app, privacy_tenant, conv, "show more")
+    assert _quote(nxt).startswith("**How We Use Your Personal Information** (continued)")
+    assert "Legal Reasons" in _quote(nxt) and "Show more" not in nxt["suggestions"]
+    assert "Read more" in nxt["bot_message"] and more.STASH_KEY not in conv.context_data
+    shown = _quote(data) + _quote(nxt)
+    for purpose in ("Provide, Tailor", "Marketing and Advertising", "Security and Fraud Prevention",
+                    "Communicating with You", "Legal Reasons"):
+        assert shown.count(purpose) == 1                               # all of it, nothing twice
+
+
+def _follow_up(app, tenant, conv, message):
+    loader = FakeLoader()
+    with app.test_request_context():
+        g.tenant = tenant
+        resp = more.resolve(tenant=tenant, store_loader=loader, conversation=conv,
+                            user_context=dict(conv.context_data or {}), message=message,
+                            page=1, start_time=time.time())
+        return None if resp is None else resp[0].get_json()
+
+
+def test_show_more_works_by_number_and_after_the_webhook_forgets(app, privacy_tenant):
+    conv = _conv()
+    _ask(app, privacy_tenant, "how do you use my personal information",
+         _choose("How We Use Your Personal Information", "following purposes", "Legal Reasons"), conv=conv)
+    nxt = _follow_up(app, privacy_tenant, conv, "1")              # Instagram's numbered list, typed
+    assert nxt is not None and "(continued)" in _quote(nxt)
+
+
+def test_anything_else_drops_the_offer(app, privacy_tenant):
+    conv = _conv()
+    _ask(app, privacy_tenant, "how do you use my personal information",
+         _choose("How We Use Your Personal Information", "following purposes", "Legal Reasons"), conv=conv)
+    assert _follow_up(app, privacy_tenant, conv, "show me blue floor tiles") is None
+    assert more.STASH_KEY not in conv.context_data
+    assert _follow_up(app, privacy_tenant, conv, "show more") is None    # nothing left to continue
+
+
+def test_question_about_a_whole_document_gets_a_menu(app, privacy_tenant):
+    conv = _conv()
+
+    def whole(message, matches):
+        return pick.Pick("document", next(i for i, m in enumerate(matches) if m.unit.doc_title == "Privacy policy"))
+    data = _ask(app, privacy_tenant, "tell me about your privacy policy", whole, conv=conv)
+    assert data["metadata"]["document"]["menu"] is True and "Which part" in data["bot_message"]
+    chips = data["suggestions"]
+    assert "Contact" in chips and "Personal Information Sources" in chips and len(chips) <= H.MENU_MAX
+    assert not any("Refund" in c for c in chips)                      # only that document's sections
+    nxt = _follow_up(app, privacy_tenant, conv, "personal information sources")
+    assert _quote(nxt).startswith("**Personal Information Sources**") and "From our partners" in _quote(nxt)
+    data = _ask(app, privacy_tenant, "tell me about your privacy policy", whole, conv=conv)
+    nxt = _follow_up(app, privacy_tenant, conv, str(chips.index("Contact") + 1))
+    assert "help@tilehouse.test" in _quote(nxt)
+
+
+def test_menu_choice_for_a_deleted_document_carries_on(app, privacy_tenant):
+    conv = _conv()
+    conv.context_data = {more.STASH_KEY: {"menu": [{"title": "Gone", "key": "store:privacy:s99"}],
+                                          "chips": ["Gone"]}}
+    _ready(privacy_tenant, FakeLoader())
+    assert _follow_up(app, privacy_tenant, conv, "Gone") is None
+
+
+# WooCommerce-style refund page: prose, unlabelled lists after an intro line,
+# bold sub-headings, an h3 among h2s, a question heading
+
+def test_part_of_an_unlabelled_list_keeps_its_intro(app, privacy_tenant):
+    data = _ask(app, privacy_tenant, "can i return gift cards or free samples",
+                _choose("Overview", "Gift cards", "Samples sent free"))
+    q = _quote(data)
+    assert "Additional non-returnable items:\n\n- Gift cards\n- Downloadable design guides\n- Samples sent free" in q
+    assert q.endswith("…")                                            # the 4th item is left out, and marked
+
+
+def test_bold_sub_headings_and_mixed_levels_are_their_own_passages(privacy_tenant):
+    units = store_units(privacy_tenant._state["rows"])
+    headings = [u.heading for u in units if u.key.startswith("store:refunds:")]
+    assert {"Overview", "Refunds", "Late or missing refunds", "Sale items", "Exchanges",
+            "Shipping returns", "Need help?"} <= set(headings)
+
+
+def test_prose_answer_is_unchanged_without_the_llm(app, privacy_tenant):
+    data = _ask(app, privacy_tenant, "can sale items be refunded", lambda m, ms: None)
+    assert data["intent"] == "document_question"
+    assert "Sale items cannot be refunded" in _quote(data) and "…" not in _quote(data)
+
+
+# Word uploads: a numbered list, a table, no headings at all
+
+def _docx_upload(path, items):
+    """items: ("h", text) Heading 1 | ("p", text) | ("n", text) numbered | ("t", [[cells]...])."""
+    out = []
+    for kind, val in items:
+        if kind == "t":
+            rows = "".join("<w:tr>" + "".join(f"<w:tc><w:p><w:r><w:t>{c}</w:t></w:r></w:p></w:tc>" for c in r)
+                           + "</w:tr>" for r in val)
+            out.append(f"<w:tbl>{rows}</w:tbl>")
+            continue
+        ppr = {"h": '<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>',
+               "n": '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'}.get(kind, "")
+        out.append(f'<w:p>{ppr}<w:r><w:t xml:space="preserve">{val}</w:t></w:r></w:p>')
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml",
+                   f'<?xml version="1.0"?><w:document {_NS}><w:body>{"".join(out)}</w:body></w:document>')
+        z.writestr("word/styles.xml", _STYLES)
+    return path.read_bytes()
+
+
+def _upload_rows(tmp_path, name, items):
+    from store_docs.uploads import parse_docx
+    title, sections = parse_docx(_docx_upload(tmp_path / name, items), name)
+    return {"kind": "upload:1", "title": title, "url": "", "sections": sections, "faq": []}
+
+
+def test_word_table_row_keeps_its_header(tmp_path):
+    row = _upload_rows(tmp_path, "delivery.docx", [
+        ("h", "Delivery charges"), ("p", "Charges depend on your zone:"),
+        ("t", [["Zone", "Days", "Charge"], ["Pune", "2", "Free"], ["Mumbai", "3", "200"], ["Delhi", "6", "900"]]),
+        ("h", "Returns"), ("p", "Returns are collected by the same courier."),
+    ])
+    docs = DocIndex.build(store_units([row]))
+    delhi = _line(docs.match_for(0), "Delhi")
+    m = docs.match_for(0).with_run(delhi, delhi)
+    body = H.answer_body(m)
+    assert "Charges depend on your zone:\n\n- Zone – Days – Charge\n…\n- Delhi – 6 – 900" in _quote(body)
+    assert "Read more" not in body["bot_message"]                     # an upload has no page to link
+
+
+def test_word_numbered_list_is_searched_item_by_item(tmp_path):
+    row = _upload_rows(tmp_path, "care.docx", [
+        ("h", "Tile care"), ("p", "Follow these steps after laying:"),
+        ("n", "Wait 24 hours before walking on the tiles."), ("n", "Seal natural stone within a week."),
+        ("n", "Clean grout lines with a soft brush."),
+    ])
+    docs = DocIndex.build(store_units([row]))
+    q = "how do i clean grout lines"
+    m = docs.best(q, fake_embed([q])[0])
+    assert [p.kind for p in m.pieces] == ["para", "item", "item", "item"]
+    assert "Clean grout lines" in m.pieces[m.span[0]].text or "Clean grout lines" in m.pieces[m.span[1]].text
+
+
+def test_word_document_without_headings_quotes_from_the_top(tmp_path):
+    text = " ".join(f"Clause {i} says the buyer must check the boxes on delivery." for i in range(60))
+    row = _upload_rows(tmp_path, "terms.docx", [("p", "Our terms of sale."), ("p", text)])
+    units = store_units([row])
+    assert len(units) == 1                                             # one section: nothing to offer as a menu
+    docs = DocIndex.build(units)
+    body = H.answer_body(docs.match_for(0))
+    assert body["suggestions"][0] == "Show more" and len(body["pending"]["more"]) >= 1
+    assert _quote(body).startswith(f"**{units[0].heading}**\n\nOur terms of sale.")
+
+
+# Mistral's reply, checked
+
+def test_pick_reply_is_checked():
+    m = SimpleNamespace(pieces=split_pieces(["Intro:", "- a\n- b\n- c"]))
+    ms = [m, m]
+    assert pick.parse('{"passage": 2, "from": 2, "to": 3}', ms) == pick.Pick("lines", 1, 1, 2)
+    assert pick.parse('```json\n{"passage": "1", "from": "1", "to": "4"}\n```', ms) == pick.Pick("lines", 0, 0, 3)
+    assert pick.parse('{"passage": 0}', ms) == pick.Pick("none")
+    assert pick.parse('{"document": 2}', ms) == pick.Pick("document", 1)
+    assert pick.parse('{"passage": 1, "from": 3, "to": 2}', ms) == pick.Pick("lines", 0)   # lines: the scores'
+    assert pick.parse('{"passage": 1, "from": 1, "to": 9}', ms) == pick.Pick("lines", 0)
+    for bad in ('{"passage": 3}', '{"passage": true}', '{"passage": "two"}', '{"document": 5}', "[1]"):
+        assert pick.parse(bad, ms) is None, bad
+
+
+def test_pick_prompt(monkeypatch):
+    import app_config
+    import llm_fallback
+    sent = {}
+
+    class FakeLLM:
+        def chat_completion(self, system, user):
+            sent["user"] = user
+            return {"content": '{"passage": 1, "from": 2, "to": 2}'}
+    monkeypatch.setattr(llm_fallback, "LLMClient", FakeLLM)
+    monkeypatch.setattr(app_config, "LLM_FALLBACK_ENABLED", True)
+    rows = [_page(*SHOPIFY_PRIVACY)]
+    docs = DocIndex.build(store_units(rows))
+    ms = [docs.match_for(1), docs.match_for(2)]
+    assert _REAL_PICK("mail me at a@b.com — financial info?", ms) == pick.Pick("lines", 0, 1, 1)
+    assert "a@b.com" not in sent["user"]
+    assert "Passage 1: Privacy policy — Personal Information We Collect or Process" in sent["user"]
+    assert "[3] - Financial information" in sent["user"] and "Passage 2:" in sent["user"]
+    monkeypatch.setattr(app_config, "LLM_FALLBACK_ENABLED", False)
+    assert _REAL_PICK("x", ms) is None
+
+
+def test_lines_out_of_range_fall_back_to_the_scores_run(app, privacy_tenant):
+    def bad_lines(message, matches):
+        return pick.Pick("lines", 0)
+    data = _ask(app, privacy_tenant, "can you show me contact details", bad_lines)
+    assert data["intent"] == "document_question" and _quote(data)
+
+
+def test_none_answers_offers_a_person(app, privacy_tenant):
+    from handlers.handoff_handler import is_human_handoff_request
+    data = _ask(app, privacy_tenant, "can you show me contact details", lambda m, ms: pick.Pick("none"))
+    assert data["intent"] == "document_question" and data["products"] == []
+    assert "couldn't find" in data["bot_message"] and "verbatim" not in data["metadata"]
+    assert data["metadata"]["document"]["not_found"] is True
+    assert len(data["metadata"]["document"]["passages"]) == 3
+    assert data["suggestions"][0] == "Talk to a person" and is_human_handoff_request(data["suggestions"][0])
+
+
+def test_none_answers_when_both_fit_goes_to_shopping(app, tenant):
+    conv = _conv()
+    assert _ask(app, tenant, "what is the warranty on porcelain tiles", lambda m, ms: pick.Pick("none"),
+                entities=SimpleNamespace(target_category_slugs=["porcelain"]), conv=conv) is None
+    assert choice.STASH_KEY not in conv.context_data
+
+
+def test_both_stashes_the_picked_lines(app, tenant):
+    conv = _conv()
+    picked = {}
+
+    def second(message, matches):
+        picked["key"] = matches[1].unit.key
+        return pick.Pick("lines", 1)
+    data = _ask(app, tenant, "what is the warranty on porcelain tiles", second,
+                entities=SimpleNamespace(target_category_slugs=["porcelain"]), conv=conv)
+    assert data["flow_state"] == H.FLOW_STATE_CHOICE
+    assert conv.context_data[choice.STASH_KEY]["answer"]["metadata"]["document"]["passage"] == picked["key"]
+
+
+def test_pick_is_remembered_and_failure_keeps_the_best(app, privacy_tenant):
+    calls = []
+
+    def fake(message, matches):
+        calls.append(message)
+        return None if "fail" in message else pick.Pick("lines", 0)
+    first = _ask(app, privacy_tenant, "can you show me contact details", fake)
+    again = _ask(app, privacy_tenant, "Can you show me  CONTACT details", fake)
+    assert first["metadata"]["document"]["passage"] == again["metadata"]["document"]["passage"]
+    assert calls == ["can you show me contact details"]               # one LLM call, any case or spacing
+    q = "contact details please fail"
+    assert _ask(app, privacy_tenant, q, fake)["intent"] == "document_question"
+    _ask(app, privacy_tenant, q, fake)
+    assert calls.count(q) == 2                                        # a failure is never remembered
+
+
+def test_shadow_never_calls_the_pick(app, privacy_tenant):
+    assert _ask(app, privacy_tenant, "can you show me contact details",
+                lambda *a: pytest.fail("pick called in shadow mode"), mode="shadow") is None
+
+
 # ── our own documents from a folder ──────────────────────────────────────────
 
 _NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -625,7 +1007,8 @@ def test_miraq_docs_without_url_quote_without_link(tmp_path, monkeypatch):
     (d,) = miraq_docs.load_miraq_docs()
     (u,) = miraq_units([d])
     assert u.link is None and u.doc_title == "Notes"
-    match = SimpleNamespace(unit=u, paragraphs=u.paragraphs, d=0.9)
+    pieces = split_pieces(u.paragraphs)
+    match = SimpleNamespace(unit=u, pieces=pieces, span=(0, len(pieces) - 1, ()), d=0.9)
     body = H.answer_body(match)
     assert "Read more" not in body["bot_message"] and "button" not in body["metadata"]["document"]
     miraq_docs.reset_cache()

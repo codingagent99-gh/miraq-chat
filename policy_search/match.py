@@ -8,7 +8,17 @@ own data. This module only provides:
   tokens()       lowercase words with light plural/-ing/-ed folding
   BM25           keyword relevance; common words get little weight from
                  their own frequency (IDF), so no stopword list is needed
-  pick_window()  the continuous run of paragraphs to quote
+  split_pieces() a passage's paragraphs as the pieces that are searched and
+                 quoted: a prose paragraph, one line of a list or table,
+                 or a few sentences of a very long paragraph
+  pick_window()  the continuous run of pieces to quote (scores only)
+  expand()       widen a run so it reads correctly (intro line, ":" lines)
+  quote_chunks() the run as quote text, in reply-sized chunks
+
+Every parser (HTML pages, Shopify policies, .docx) gives a passage as
+paragraphs, with a list or table as ONE paragraph of "- " lines. Splitting
+those lines here is what lets a question about one item of a list get that
+item, whatever the document's format.
 """
 
 from __future__ import annotations
@@ -16,10 +26,14 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from typing import List, Sequence
+from typing import List, NamedTuple, Sequence, Tuple
 
-QUOTE_BUDGET = 800          # chars of quoted text per reply (fits one Instagram message with the intro)
-MAX_PARAGRAPHS = 3
+QUOTE_BUDGET = 1600         # chars of quoted text per reply; longer answers continue with "Show more"
+WINDOW_BUDGET = 800         # the scores-only window (no LLM): as before, at most this much
+MAX_PIECES = 3              # ... and at most this many pieces
+LONG_PARAGRAPH = 700        # prose longer than this is searched a few sentences at a time
+_PART_SIZE = 400            # target size of those sentence groups
+OMITTED = "…"               # marks text left out of a quote (part of a list or paragraph)
 _K1, _B = 1.2, 0.75
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -85,51 +99,179 @@ class BM25:
         return out
 
 
-def pick_window(paragraphs: List[str], scores: List[float],
-                budget: int = QUOTE_BUDGET, max_paragraphs: int = MAX_PARAGRAPHS) -> List[str]:
-    """One CONTINUOUS run of paragraphs to quote, never a pick-and-mix.
+class Piece(NamedTuple):
+    text: str
+    para: int       # which paragraph of the passage it comes from
+    kind: str       # "para" a whole paragraph | "item" one "- " line | "part" sentences of a long paragraph
 
-    Quoting paragraphs 1, 3 and 7 of a list would change what a document
-    says ("we share with BigRock" without the other providers). So the quote
-    is the window of consecutive paragraphs that contains the best-scoring
-    one, fits `budget` / `max_paragraphs`, and has the highest total score;
-    it can reach back to a list above the best hit. Then a lead-in ending in
-    ":" just before the window comes too, and a ":" at the end always brings
-    what it introduces. With no scores, it reads from the top.
+
+def _is_list(paragraph: str) -> bool:
+    lines = [ln for ln in paragraph.split("\n") if ln.strip()]
+    return len(lines) > 1 and all(ln.lstrip().startswith("- ") for ln in lines)
+
+
+_SENTENCE_END_RE = re.compile(r"(?<=[.;!?])\s+")
+
+
+def _sentence_groups(text: str, size: int) -> List[str]:
+    """Consecutive sentences, about `size` chars a group; a sentence longer
+    than that is its own group. Nothing is dropped or reworded."""
+    groups, cur = [], ""
+    for sent in _SENTENCE_END_RE.split(text.strip()):
+        if cur and len(cur) + 1 + len(sent) > size:
+            groups.append(cur)
+            cur = sent
+        else:
+            cur = f"{cur} {sent}" if cur else sent
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def split_pieces(paragraphs: Sequence[str]) -> List[Piece]:
+    out: List[Piece] = []
+    for pi, p in enumerate(paragraphs):
+        p = (p or "").strip()
+        if not p:
+            continue
+        if _is_list(p):
+            out.extend(Piece(ln.strip(), pi, "item") for ln in p.split("\n") if ln.strip())
+        elif len(p) > LONG_PARAGRAPH and "\n" not in p:
+            groups = _sentence_groups(p, _PART_SIZE)
+            kind = "part" if len(groups) > 1 else "para"
+            out.extend(Piece(g, pi, kind) for g in groups)
+        else:
+            out.append(Piece(p, pi, "para"))
+    return out
+
+
+def _block(pieces: Sequence[Piece], k: int) -> Tuple[int, int]:
+    """First and last piece of the paragraph (list / long paragraph) piece k is in."""
+    a = b = k
+    while a > 0 and pieces[a - 1].para == pieces[k].para:
+        a -= 1
+    while b + 1 < len(pieces) and pieces[b + 1].para == pieces[k].para:
+        b += 1
+    return a, b
+
+
+def pick_window(pieces: Sequence[Piece], scores: Sequence[float],
+                budget: int = WINDOW_BUDGET, max_pieces: int = MAX_PIECES) -> Tuple[int, int]:
+    """One CONTINUOUS run of pieces (first, last), never a pick-and-mix.
+
+    Quoting items 1, 3 and 7 of a list would change what a document says
+    ("we share with BigRock" without the other providers). So the run is the
+    window of consecutive pieces that contains the best-scoring one, fits
+    `budget` / `max_pieces`, and has the highest total score. With no scores,
+    it reads from the top. Used when the LLM can't choose (doc_routing/pick.py).
     """
-    n = len(paragraphs)
+    n = len(pieces)
     if n == 0:
-        return []
+        return 0, -1
     scores = list(scores) + [0.0] * (n - len(scores))
-    size = [len(p) + 2 for p in paragraphs]
+    size = [len(p.text) + 2 for p in pieces]
     best = max(range(n), key=lambda i: (scores[i], -i)) if any(v > 0 for v in scores) else 0
 
     start, end, top = best, best, None
     for st in range(best, -1, -1):
-        if best - st + 1 > max_paragraphs or (st < best and sum(size[st:best + 1]) > budget):
+        if best - st + 1 > max_pieces or (st < best and sum(size[st:best + 1]) > budget):
             break
         for en in range(best, n):
-            if en - st + 1 > max_paragraphs or (en > st and sum(size[st:en + 1]) > budget):
+            if en - st + 1 > max_pieces or (en > st and sum(size[st:en + 1]) > budget):
                 break
             # most total score; then the earlier start; then the longer window
             key = (round(sum(scores[st:en + 1]), 9), -st, en - st)
             if top is None or key > top:
                 top, start, end = key, st, en
+    return start, end
 
-    if start > 0 and paragraphs[start - 1].rstrip().endswith(":"):
-        start -= 1
-    while end + 1 < n and paragraphs[end].rstrip().endswith(":"):
+
+_CELL_SEP = " – "            # how both parsers join a table row's cells
+
+
+def _table_shaped(pieces: Sequence[Piece], a: int, b: int) -> bool:
+    """Every line of the list a..b has the same number (>= 1) of cell
+    separators: a table, whose first line is its header row."""
+    counts = {pieces[k].text.count(_CELL_SEP) for k in range(a, b + 1)}
+    return b > a and len(counts) == 1 and counts.pop() >= 1
+
+
+def expand(pieces: Sequence[Piece], start: int, end: int) -> Tuple[int, int, Tuple[int, ...]]:
+    """(first, last, leads) so the quote reads as the document does:
+      * a line ending in ":" brings what it introduces (a whole list, or the
+        next paragraph);
+      * part of a list keeps what explains it, as `leads` quoted above a
+        "…": the line introducing the list (ends in ":"), and a table's
+        header row. When the run starts right after them they are simply
+        part of the run."""
+    n = len(pieces)
+    if n == 0 or start > end:
+        return start, end, ()
+    start, end = max(0, start), min(n - 1, end)
+    while end + 1 < n and pieces[end].text.rstrip().endswith(":"):
         end += 1
+        if pieces[end].kind == "item":
+            end = _block(pieces, end)[1]
+    leads: Tuple[int, ...] = ()
+    first = start
+    if pieces[start].kind == "item":
+        a, b = _block(pieces, start)
+        first = a
+        if start > a and _table_shaped(pieces, a, b):
+            if start == a + 1:
+                start = a
+            else:
+                leads = (a,)
+    before = first - 1
+    if before >= 0 and pieces[before].kind != "item" and pieces[before].text.rstrip().endswith(":"):
+        if start == first:
+            start = before
+        else:
+            leads = (before,) + leads
+    return start, end, leads
 
-    out = paragraphs[start:end + 1]
-    if sum(len(p) for p in out) > budget:
-        out[-1] = _trim(out[-1], max(200, budget - sum(len(p) + 2 for p in out[:-1])))
-    return out
 
+def quote_chunks(pieces: Sequence[Piece], start: int, end: int, leads: Sequence[int] = (),
+                 budget: int = QUOTE_BUDGET) -> List[str]:
+    """The run start..end as quote text, word for word, cut into chunks of at
+    most `budget` chars between pieces (a single longer piece: between its
+    sentences). Text left out at either end of a list or long paragraph is
+    marked with OMITTED; `leads` (expand()) come first, then OMITTED."""
+    if start > end:
+        return []
+    lines: List[Tuple[str, str]] = []       # (separator before, text)
+    for i, k in enumerate(leads):
+        sep = "" if i == 0 else ("\n" if pieces[leads[i - 1]].para == pieces[k].para else "\n\n")
+        lines.append((sep, pieces[k].text))
+    if leads:
+        lines.append(("\n" if pieces[leads[-1]].kind == "item" else "\n\n", OMITTED))
+    elif pieces[start].kind != "para" and _block(pieces, start)[0] < start:
+        lines.append(("", OMITTED))
+    for k in range(start, end + 1):
+        p = pieces[k]
+        if not lines:
+            sep = ""
+        elif k > start and pieces[k - 1].para == p.para:
+            sep = "\n" if p.kind == "item" else " "
+        elif lines[-1][1] == OMITTED and p.kind == "item":
+            sep = "\n"
+        elif lines[-1][1] == OMITTED and p.kind == "part":
+            sep = " "
+        else:
+            sep = "\n\n"
+        lines.append((sep, p.text))
+    if pieces[end].kind != "para" and _block(pieces, end)[1] > end:
+        lines.append(("\n" if pieces[end].kind == "item" else " ", OMITTED))
 
-def _trim(text: str, limit: int) -> str:
-    """Cut at the last sentence end (or line break) before `limit`, marked with an ellipsis."""
-    cut = text[:limit]
-    ends = [m.end() for m in re.finditer(r"[.;:!?](?=\s)|\n", cut)]
-    end = ends[-1] if ends and ends[-1] > limit // 3 else cut.rfind(" ")
-    return cut[: end if end > 0 else limit].rstrip() + " …"
+    chunks, cur = [], ""
+    for sep, text in lines:
+        for part in ([text] if len(text) <= budget else _sentence_groups(text, budget)):
+            if cur and len(cur) + len(sep) + len(part) > budget:
+                chunks.append(cur)
+                cur, sep = part, ""
+            else:
+                cur = f"{cur}{sep}{part}" if cur else part
+            sep = " "                               # between sentence groups of one long piece
+    if cur:
+        chunks.append(cur)
+    return chunks
