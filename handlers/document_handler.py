@@ -3,7 +3,9 @@ handlers/document_handler.py — replies built from a document passage.
 
   answer   intro + the passage heading (or FAQ question) and the run of it
            that answers the question, word for word + a "Read more" link when
-           the document has a page. The quote stays in the document's own
+           the document has a page. When that passage points elsewhere in its
+           document ("contact details provided below"), the part it points to
+           follows under its own heading (doc_routing/route.py _referred). The quote stays in the document's own
            words in every language: metadata.verbatim (translation/turn.py
            translates only the text around it). A run longer than one reply
            (policy_search/match.py QUOTE_BUDGET) comes in chunks: the first
@@ -64,7 +66,18 @@ def _with_more(body: dict, rest: list, heading: str, document: dict) -> dict:
     return body
 
 
-def answer_body(match) -> dict:
+def _referred_quote(also) -> tuple:
+    """(quote text, metadata) for the part a passage points to: one reply's
+    worth, under its heading. It never gets a "Show more" of its own."""
+    from policy_search.match import QUOTE_MAX, quote_chunks
+    first, last, leads = also.span
+    chunks = quote_chunks(also.pieces, first, last, leads, budget=QUOTE_MAX) or [""]
+    return (f"**{also.unit.heading}**\n\n{chunks[0]}",
+            {"passage": also.unit.key, "pieces": [first, last]})
+
+
+def answer_body(match, also=None) -> dict:
+    """also: the part of the same document that match points to (or None)."""
     from policy_search.match import quote_chunks
     u = match.unit
     if u.is_faq:
@@ -76,11 +89,17 @@ def answer_body(match) -> dict:
     first, last, leads = match.span
     chunks = quote_chunks(match.pieces, first, last, leads) or [""]
     quote = f"**{u.heading}**\n\n{chunks[0]}"
+    referred = None
+    if also is not None:
+        also_quote, referred = _referred_quote(also)
+        quote = f"{quote}\n\n{also_quote}"       # one verbatim block: translation leaves both alone
     parts = [intro, quote]
     document = {"source": u.source, "doc": u.doc_title, "passage": u.key}
     meta = {"document": {**document, "faq": u.is_faq, "similarity": round(match.d, 3),
                          "pieces": [first, last], "parts": len(chunks)},
             "verbatim": quote}
+    if referred is not None:
+        meta["document"]["referred"] = referred
     if u.link:
         parts.append(f"Read more: [{_host(u.page_url or u.link)}]({u.link})")
         meta["document"]["button"] = {"label": f"Read the {u.doc_title}"[:60], "short": "Read more",
