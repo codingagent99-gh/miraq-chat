@@ -27,7 +27,10 @@ Order:
      passages, down to the lines (pick.py) — the best-scoring one can be a
      passage that only mentions the topic. None answers -> say so and offer
      a person ("both": the shopping flow answers instead). A question about a
-     whole document -> a menu of its sections (more.py).
+     whole document -> a menu of its sections (more.py). A passage that
+     points elsewhere in its document ("contact details provided below"):
+     that part is searched for in the same document and quoted as well — or
+     alone, when the pointing passage doesn't answer the question itself.
 
 Never raises: any error is logged and the message carries on as normal.
 """
@@ -93,17 +96,22 @@ def _hidden_for(ctx, message: str):
     return frozenset(hidden)
 
 
+def _tenant_key(tenant):
+    return getattr(tenant, "db_name", None) or getattr(tenant, "license_id", None)
+
+
 def _picked(tenant, ctx, message: str, match):
-    """What to quote: ("lines", match with its run), ("none", None) when no
-    passage answers, or ("document", match) for a question about the whole
-    document. Mistral chooses among the top 3 (pick.py); LLM off or failed ->
-    the best-scoring passage and its scores' run, as before."""
+    """(kind, match, reference) — what to quote: ("lines", match with its run),
+    ("none", None) when no passage answers, or ("document", match) for a
+    question about the whole document. Mistral chooses among the top 3
+    (pick.py); LLM off or failed -> the best-scoring passage and its scores'
+    run, as before. reference: (the match that points elsewhere in its
+    document, what it points to) when Mistral says so, else None."""
     from doc_routing import pick as pk
     from doc_routing import tiebreak as tb
     candidates = (match,) + tuple(match.others)
     keys = tuple(c.unit.key for c in candidates)
-    memo_key = ("pick", getattr(tenant, "db_name", None) or getattr(tenant, "license_id", None),
-                ctx.doc_key, ctx.hidden_units, keys, tb.normalise(message))
+    memo_key = ("pick", _tenant_key(tenant), ctx.doc_key, ctx.hidden_units, keys, tb.normalise(message))
     choice = pk.remembered(memo_key)
     how = "llm, remembered"
     if choice is None:
@@ -112,20 +120,71 @@ def _picked(tenant, ctx, message: str, match):
             pk.remember(memo_key, choice)
     if choice is None:
         logger.info(f"DocRoute[on]: passage kept (llm unavailable) | {keys[0]} pieces={match.span[:2]}")
-        return "lines", match
+        return "lines", match, None
+    reference = None
+    if choice.refer_to and 0 <= choice.refer_from < len(candidates):
+        reference = (candidates[choice.refer_from], choice.refer_to)
     if choice.kind == "none":
-        logger.info(f"DocRoute[on]: passage none answers ({how}) | candidates={list(keys)}")
-        return "none", None
+        logger.info(f"DocRoute[on]: passage none answers ({how}) | candidates={list(keys)}"
+                    + (f" | {reference[0].unit.key} refers to {reference[1]!r}" if reference else ""))
+        return "none", None, reference
     picked = candidates[choice.passage]
     if choice.kind == "document":
         logger.info(f"DocRoute[on]: whole document {picked.unit.doc_title!r} ({how}) | "
                     f"candidates={list(keys)}")
-        return "document", picked
+        return "document", picked, None
     if choice.first >= 0:
         picked = picked.with_run(choice.first, choice.last)
     logger.info(f"DocRoute[on]: passage {picked.unit.key} pieces={picked.span[:2]} ({how}) | "
-                f"candidates={list(keys)}")
-    return "lines", picked
+                f"candidates={list(keys)}" + (f" | refers to {reference[1]!r}" if reference else ""))
+    return "lines", picked, reference
+
+
+def _referred(tenant, ctx, message: str, source, phrase: str, hidden):
+    """The part of source's document that source points to ("the contact
+    details provided below"), as a match with the lines to quote; None when
+    it can't be found. Searched for by the words Mistral gave, in that
+    document only and never source itself; Mistral then checks the top 3
+    found, with the same rules as the first pick (pick.py), so a passage
+    that only shares the words ("Contact details" as a kind of data
+    collected) isn't quoted. Any reference in that second reply is ignored:
+    one step only."""
+    from doc_routing import pick as pk
+    from doc_routing import tiebreak as tb
+    from utils.embed_client import embed_query
+    prefix = source.unit.key.rsplit(":", 1)[0] + ":"
+    skip = set(hidden)
+    skip.update(i for i, u in enumerate(ctx.docs.units)
+                if not u.key.startswith(prefix) or u.key == source.unit.key)
+    if len(skip) >= len(ctx.docs.units):
+        logger.info(f"DocRoute[on]: referred part {phrase!r} not found | nothing else in the document")
+        return None
+    q_vec = embed_query(phrase)
+    if q_vec is None:
+        return None
+    found = ctx.docs.best(phrase, q_vec, hidden_units=frozenset(skip))
+    if found is None:
+        logger.info(f"DocRoute[on]: referred part {phrase!r} not found | nothing else in the document")
+        return None
+    candidates = (found,) + tuple(found.others)
+    keys = tuple(c.unit.key for c in candidates)
+    question = f'{message}\n(The passage "{source.unit.heading}" says this is given elsewhere: {phrase}.)'
+    memo_key = ("refer", _tenant_key(tenant), ctx.doc_key, ctx.hidden_units, source.unit.key, keys,
+                tb.normalise(question))
+    choice, how = pk.remembered(memo_key), "llm, remembered"
+    if choice is None:
+        choice, how = pk.pick(question, candidates), "llm"
+        if choice is not None:
+            pk.remember(memo_key, choice)
+    if choice is None or choice.kind != "lines":
+        logger.info(f"DocRoute[on]: referred part {phrase!r} not found ({how}) | candidates={list(keys)}")
+        return None
+    picked = candidates[choice.passage]
+    if choice.first >= 0:
+        picked = picked.with_run(choice.first, choice.last)
+    logger.info(f"DocRoute[on]: referred part {phrase!r} -> {picked.unit.key} pieces={picked.span[:2]} "
+                f"({how}) | candidates={list(keys)}")
+    return picked
 
 
 def _sections_of(ctx, unit, hidden) -> list:
@@ -162,7 +221,8 @@ def route_documents(*, tenant, store_loader, conversation, message, intent, enti
         if q_vec is None:
             return None
 
-        match = ctx.docs.best(message, q_vec, hidden_units=_hidden_for(ctx, message))
+        hidden = _hidden_for(ctx, message)
+        match = ctx.docs.best(message, q_vec, hidden_units=hidden)
         s, cat_top = ctx.catalog.best(q_vec)
         d = match.d if match else 0.0
         cal = ctx.calibration
@@ -172,8 +232,8 @@ def route_documents(*, tenant, store_loader, conversation, message, intent, enti
             from doc_routing import tiebreak as tb
             # Same store index + same message (case and spacing ignored) ->
             # the verdict given last time (tiebreak.py).
-            memo_key = (getattr(tenant, "db_name", None) or getattr(tenant, "license_id", None),
-                        ctx.doc_key, ctx.catalog_key, ctx.hidden_units, tb.normalise(message))
+            memo_key = (_tenant_key(tenant), ctx.doc_key, ctx.catalog_key, ctx.hidden_units,
+                        tb.normalise(message))
             remembered = tb.remembered(memo_key)
             if remembered is not None:
                 decision, reason = remembered, "llm, remembered"
@@ -193,20 +253,27 @@ def route_documents(*, tenant, store_loader, conversation, message, intent, enti
             return None
 
         from handlers.document_handler import answer_body, choice_body, menu_body, not_found_body, respond
-        kind, picked = _picked(tenant, ctx, message, match)
+        kind, picked, reference = _picked(tenant, ctx, message, match)
+        also = None
+        if reference is not None and kind in ("lines", "none"):
+            found = _referred(tenant, ctx, message, reference[0], reference[1], hidden)
+            if found is not None and kind == "none":
+                kind, picked = "lines", found       # the part pointed to answers it on its own
+            elif found is not None:
+                also = found                        # quoted after the passage that points to it
         if kind == "none":                  # none of the top passages answers it
             if decision == "both":          # products are the other reading: the shopping flow answers
                 return None
             return respond(conversation, page, start_time, not_found_body(match))
         body = None
         if kind == "document":
-            sections = _sections_of(ctx, picked.unit, _hidden_for(ctx, message))
+            sections = _sections_of(ctx, picked.unit, hidden)
             if len(sections) > 1:
                 body = menu_body(picked.unit.doc_title, [u for _, u in sections])
             else:                           # one section only: quote it, with Show more
                 picked = picked.whole()
         match = picked
-        body = body or answer_body(match)
+        body = body or answer_body(match, also=also)
         if decision == "document":
             return respond(conversation, page, start_time, body)
         if decision == "both":

@@ -20,6 +20,15 @@ works the same for any document format. Mistral answers with one of:
                                        document ("tell me about your privacy
                                        policy"): offer its sections as a menu
 
+A passage can answer only by pointing elsewhere in its document ("contact us
+using the contact details provided below", "see section 18"). Then Mistral
+adds "refers_to": a few words naming that part — to the passage it quotes,
+or with {"passage": 0, "referred_by": n} when no passage answers but passage
+n points to where the answer is. route.py searches the same document for it
+and quotes the part found as well (17 Dec 2026, bug 37: a Shopify privacy
+policy's Complaints section points to its Contact section, which never
+ranked in the top 3).
+
 The quote itself is always the passage's own words (match.py quote_chunks),
 never written by the LLM.
 
@@ -47,6 +56,7 @@ _MAX_LINES = 30             # numbered lines shown per passage
 _LINE_CHARS = 500           # of each line's text in the prompt: whole pieces (sentence groups are
                             # ~400), so the part that answers is never cut off (15 Dec 2026: a
                             # refund page's contact line sat past char 300 of one long piece)
+_REFER_MAX = 80             # chars of a refers_to phrase
 _TEMPERATURE = 0.0
 # The model thinks before it answers, and the thinking counts against
 # max_tokens: at the chat's default (LLM_MAX_TOKENS, 500) a long prompt could
@@ -68,9 +78,15 @@ _SYSTEM = (
     "whole topic of the passage, include the whole list.\n"
     "- If the question is about a whole document in general (for example \"tell me about your privacy policy\") "
     "rather than something specific in it, choose a passage from that document as {\"document\": <number>}.\n"
-    'Reply with JSON only: {"passage": <number>, "from": <line>, "to": <line>}, '
-    'or {"passage": 0} when none of the passages answers it, '
-    'or {"document": <number>} as above.'
+    "- A passage may say that what the question needs is given elsewhere in the same document (for example "
+    "\"see below\", \"see section 5\", \"using the contact details provided below\"). Then add "
+    "\"refers_to\": a few words naming the part it points to, as that passage describes it (for example "
+    "\"contact details\"). Add it to the passage you choose; or, when no passage answers the question, reply "
+    "{\"passage\": 0, \"referred_by\": <number of the passage that points elsewhere>, \"refers_to\": \"...\"}. "
+    "Leave refers_to out when the lines you quote already contain what was asked.\n"
+    'Reply with JSON only: {"passage": <number>, "from": <line>, "to": <line>} (with "refers_to" when it '
+    'applies), or {"passage": 0} when none of the passages answers it (with "referred_by" and "refers_to" '
+    'when it applies), or {"document": <number>} as above.'
 )
 
 
@@ -79,6 +95,8 @@ class Pick(NamedTuple):
     passage: int = -1       # index into the matches given
     first: int = -1         # pieces to quote (inclusive); -1: the scores' choice
     last: int = -1
+    refer_from: int = -1    # the match that points elsewhere in its document (-1: none)
+    refer_to: str = ""      # what it points to, in a few words: searched in that document
 
 
 def remembered(key: tuple) -> Optional[Pick]:
@@ -121,8 +139,17 @@ def _int(value) -> Optional[int]:
     return None
 
 
+def _phrase(value) -> str:
+    """A usable refers_to phrase, or "" (anything else is ignored, not an error)."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value.split()).strip(" .,:;\"'")
+    return text if 2 <= len(text) <= _REFER_MAX else ""
+
+
 def parse(content: str, matches: List) -> Optional[Pick]:
-    """Mistral's reply as a Pick; None when it doesn't make sense."""
+    """Mistral's reply as a Pick; None when it doesn't make sense. A refers_to
+    that can't be used is dropped; the rest of the reply still counts."""
     from llm_fallback import _extract_json_object
     obj = json.loads(_extract_json_object(content or ""))
     if not isinstance(obj, dict):
@@ -133,15 +160,20 @@ def parse(content: str, matches: List) -> Optional[Pick]:
     n = _int(obj.get("passage"))
     if n is None:
         return None
+    phrase = _phrase(obj.get("refers_to"))
     if n == 0:
+        by = _int(obj.get("referred_by"))
+        if phrase and by is not None and 1 <= by <= len(matches):
+            return Pick("none", refer_from=by - 1, refer_to=phrase)
         return Pick("none")
     if not 1 <= n <= len(matches):
         return None
+    refer = {"refer_from": n - 1, "refer_to": phrase} if phrase else {}
     count = min(len(matches[n - 1].pieces), _MAX_LINES)
     a, b = _int(obj.get("from")), _int(obj.get("to"))
     if a is None or b is None or not 1 <= a <= b <= count:
-        return Pick("lines", n - 1)             # the right passage, its lines from the scores
-    return Pick("lines", n - 1, a - 1, b - 1)
+        return Pick("lines", n - 1, **refer)    # the right passage, its lines from the scores
+    return Pick("lines", n - 1, a - 1, b - 1, **refer)
 
 
 def pick(message: str, matches: List) -> Optional[Pick]:

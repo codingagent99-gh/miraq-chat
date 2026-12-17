@@ -1090,6 +1090,129 @@ def test_pick_is_remembered_and_failure_keeps_the_best(app, privacy_tenant):
     assert calls.count(q) == 2                                        # a failure is never remembered
 
 
+# A passage that points elsewhere in its document (17 Dec 2026, bug 37): the
+# Shopify privacy policy's Complaints section says "contact us using the
+# contact details provided below"; its Contact section, which holds the email,
+# never ranked in the top 3 for complaint or contact questions.
+
+COMPLAINT_Q = "if I have a complaint about how you process my personal information what should I do"
+REFERRED = "says this is given elsewhere"
+
+
+def _referring(first_reply, contact_reply=None, calls=None):
+    """Stand-in for Mistral: the first pick (the shopper's question) gets
+    first_reply(matches); the pick for the part pointed to gets contact_reply
+    (default: the Contact section's email line)."""
+    def fake(message, matches):
+        if calls is not None:
+            calls.append((message, [m.unit.key for m in matches]))
+        if REFERRED not in message:
+            return first_reply(matches)
+        if contact_reply is not None:
+            return contact_reply(matches)
+        for i, m in enumerate(matches):
+            if m.unit.heading == "Contact":
+                k = _line(m, "help@tilehouse.test")
+                return pick.Pick("lines", i, k, k)
+        return pick.Pick("none")
+    return fake
+
+
+def _complaints(**refer):
+    def first(matches):
+        for i, m in enumerate(matches):
+            if m.unit.heading == "Complaints":
+                k = _line(m, "contact details provided below")
+                return pick.Pick("lines", i, k, k, **refer)
+        raise AssertionError(f"Complaints not in {[m.unit.heading for m in matches]}")
+    return first
+
+
+def _complaints_index(matches):
+    return next(i for i, m in enumerate(matches) if m.unit.heading == "Complaints")
+
+
+def test_passage_pointing_below_brings_the_part_it_points_to(app, privacy_tenant):
+    calls = []
+    first = _complaints(refer_from=0, refer_to="contact details")
+
+    def first_with_index(matches):
+        p = first(matches)
+        return p._replace(refer_from=p.passage)
+    data = _ask(app, privacy_tenant, COMPLAINT_Q, _referring(first_with_index, calls=calls))
+    q = _quote(data)
+    assert q.startswith("**Complaints**") and "contact details provided below" in q
+    assert "\n\n**Contact**\n\n" in q and "help@tilehouse.test" in q
+    assert q in data["bot_message"]                                   # one verbatim block, kept from translation
+    meta = data["metadata"]["document"]
+    assert meta["passage"].startswith("store:privacy:") and meta["referred"]["passage"].startswith("store:privacy:")
+    assert meta["referred"]["passage"] != meta["passage"]
+    second = calls[1]
+    assert REFERRED in second[0] and "contact details" in second[0]
+    assert meta["passage"] not in second[1]                           # never the passage that points
+    assert all(k.startswith("store:privacy:") for k in second[1])     # the same document only
+
+
+def test_no_answer_but_a_pointer_quotes_the_part_alone(app, privacy_tenant):
+    def first(matches):
+        return pick.Pick("none", refer_from=_complaints_index(matches), refer_to="contact details")
+    data = _ask(app, privacy_tenant, COMPLAINT_Q, _referring(first))
+    q = _quote(data)
+    assert data["intent"] == "document_question" and "not_found" not in data["metadata"]["document"]
+    assert q.startswith("**Contact**") and "help@tilehouse.test" in q and "Complaints" not in q
+    assert "referred" not in data["metadata"]["document"]
+
+
+def test_part_pointed_to_not_found_changes_nothing(app, privacy_tenant):
+    def first(matches):
+        p = _complaints()(matches)
+        return p._replace(refer_from=p.passage, refer_to="contact details")
+    data = _ask(app, privacy_tenant, COMPLAINT_Q, _referring(first, lambda ms: pick.Pick("none")))
+    q = _quote(data)
+    assert q.startswith("**Complaints**") and "**Contact**" not in q
+    assert "referred" not in data["metadata"]["document"]
+
+    def nothing(matches):
+        return pick.Pick("none", refer_from=0, refer_to="contact details")
+    data = _ask(app, privacy_tenant, "complaint about my personal information, what now",
+                _referring(nothing, lambda ms: None))
+    assert data["metadata"]["document"]["not_found"] is True          # LLM failed for the part: as before
+
+
+def test_no_pointer_means_one_pick_only(app, privacy_tenant):
+    calls = []
+    data = _ask(app, privacy_tenant, COMPLAINT_Q, _referring(_complaints(), calls=calls))
+    assert len(calls) == 1 and "**Contact**" not in _quote(data)
+
+
+def test_part_pointed_to_is_remembered(app, privacy_tenant):
+    calls = []
+
+    def first(matches):
+        p = _complaints()(matches)
+        return p._replace(refer_from=p.passage, refer_to="contact details")
+    for _ in range(2):
+        data = _ask(app, privacy_tenant, COMPLAINT_Q, _referring(first, calls=calls))
+        assert "help@tilehouse.test" in _quote(data)
+    assert len(calls) == 2                                            # one call each, the first time only
+
+
+def test_pick_reply_with_a_pointer_is_checked():
+    m = SimpleNamespace(pieces=split_pieces(["Intro:", "- a\n- b\n- c"]))
+    ms = [m, m]
+    assert pick.parse('{"passage": 2, "from": 1, "to": 1, "refers_to": " contact details. "}', ms) == \
+        pick.Pick("lines", 1, 0, 0, refer_from=1, refer_to="contact details")
+    assert pick.parse('{"passage": 0, "referred_by": 1, "refers_to": "section 18"}', ms) == \
+        pick.Pick("none", refer_from=0, refer_to="section 18")
+    assert pick.parse('{"passage": 1, "refers_to": "contact details"}', ms) == \
+        pick.Pick("lines", 0, refer_from=0, refer_to="contact details")
+    for unusable in ('"refers_to": 5', '"refers_to": ""', '"refers_to": "' + "x" * 81 + '"'):
+        assert pick.parse('{"passage": 1, "from": 1, "to": 1, ' + unusable + '}', ms) == pick.Pick("lines", 0, 0, 0)
+    for unusable in ('"referred_by": 3, "refers_to": "a b"', '"refers_to": "a b"', '"referred_by": 1'):
+        assert pick.parse('{"passage": 0, ' + unusable + '}', ms) == pick.Pick("none")
+    assert "refers_to" in pick._SYSTEM and "referred_by" in pick._SYSTEM
+
+
 def test_shadow_never_calls_the_pick(app, privacy_tenant):
     assert _ask(app, privacy_tenant, "can you show me contact details",
                 lambda *a: pytest.fail("pick called in shadow mode"), mode="shadow") is None
