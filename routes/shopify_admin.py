@@ -854,19 +854,15 @@ def admin_conversation(conversation_id):
     return resp, 200
 
 
-# ── Store Info and documents (custom apps only) ──────────────────────────────
+# ── Store Info and documents (all apps) ──────────────────────────────────────
 #
 # The Shopify counterpart of the WordPress plugin's Store Info tab: pick the
 # policy or page the chat quotes for Shipping / Returns & Refunds / FAQ
 # (store_docs/shopify_fetch.py), and upload Word documents
-# (store_docs/uploads.py). Only custom-distribution apps offer it for now, so
-# the public app in App Store review is unchanged.
+# (store_docs/uploads.py). Offered in the custom apps and the public app.
 
 def _store_docs_offered(shop: str) -> bool:
-    try:
-        return bool(app_for_shop(shop).custom)
-    except Exception:
-        return False
+    return True
 
 
 def _docs_tenant(shop: str):

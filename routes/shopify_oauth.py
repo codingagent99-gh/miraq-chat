@@ -123,12 +123,15 @@ shopify_oauth_bp = Blueprint("shopify_oauth", __name__)
 # SHOPIFY_SCOPES / SHOPIFY_PUBLIC_SCOPES in .env override these only for a
 # deploy whose toml genuinely differs — change both together.
 #
-# read_legal_policies and read_online_store_pages are the custom apps' Store
-# Info section (store_docs/shopify_fetch.py): the store's Shopify policies and
-# Online Store pages, quoted when shoppers ask about shipping, returns or FAQs.
+# read_legal_policies and read_online_store_pages are the Store Info section
+# (store_docs/shopify_fetch.py), in the custom apps and the public app: the
+# store's Shopify policies and Online Store pages, quoted when shoppers ask
+# about shipping, returns or FAQs. The public app's toml
+# (shopify.app.miraq-multi.toml) must declare them too.
 _DEFAULT_SHOPIFY_SCOPES = ("read_customers,read_orders,read_products,customer_read_customers,read_themes,"
                            "read_legal_policies,read_online_store_pages")
-_DEFAULT_PUBLIC_APP_SCOPES = "read_customers,read_orders,read_products,read_themes"
+_DEFAULT_PUBLIC_APP_SCOPES = ("read_customers,read_orders,read_products,read_themes,"
+                              "read_legal_policies,read_online_store_pages")
 SHOPIFY_SCOPES = ",".join(
     s.strip() for s in os.getenv("SHOPIFY_SCOPES", _DEFAULT_SHOPIFY_SCOPES).split(",") if s.strip()
 )

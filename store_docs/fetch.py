@@ -18,8 +18,8 @@ Non-fatal: on any failure the stored documents stay as they were and the
 next sweep tries again. A plugin without the Store Info tab answers 404;
 that just records the check, so it isn't retried every tick.
 
-Stores on a custom-distribution Shopify app get the same daily refresh; their
-pages and policies are read by store_docs/shopify_fetch.py.
+Shopify stores (public app and custom-distribution apps) get the same daily
+refresh; their pages and policies are read by store_docs/shopify_fetch.py.
 """
 
 from __future__ import annotations
@@ -43,15 +43,9 @@ def _eligible(tenant) -> bool:
 
 
 def _shopify_eligible(tenant) -> bool:
-    """A store on a custom-distribution Shopify app (the public app doesn't
-    offer Store Info yet)."""
-    if getattr(tenant, "ecommerce_backend", None) != "shopify" or not getattr(tenant, "shopify_domain", None):
-        return False
-    try:
-        from shopify_apps import app_for_shop
-        return bool(app_for_shop(tenant.shopify_domain).custom)
-    except Exception:
-        return False
+    """A Shopify store, on the public app or a custom-distribution app."""
+    return (getattr(tenant, "ecommerce_backend", None) == "shopify"
+            and bool(getattr(tenant, "shopify_domain", None)))
 
 
 def is_store_docs_stale(tenant) -> bool:
