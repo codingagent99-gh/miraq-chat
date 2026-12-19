@@ -9,6 +9,7 @@ from datetime import datetime
 from models import Intent, ExtractedEntities, WooAPICall
 from app_config import MAX_DISPLAYED_ITEMS, USER_PLACEHOLDERS, DEFAULT_PAYMENT_METHOD_TITLE, get_currency_symbol
 from store_registry import get_store_loader
+from reply_texts import reply_text
 
 _SECONDARY_ATTRIBUTE_SUFFIX = " 2"
 
@@ -186,7 +187,7 @@ def _missing_named_products_note(entities: ExtractedEntities, products: List[dic
     if not missing:
         return ""
     verb = "is" if len(missing) == 1 else "are"
-    return f"\n\n{_join_names(missing)} {verb} not available right now."
+    return ('\n\n' + reply_text("search.missing_named", products=_join_names(missing), is_are=verb))
 
 
 def _build_search_context_string(entities: ExtractedEntities,  or_pair_breakdown: dict = None) -> str:
@@ -352,8 +353,7 @@ def generate_bot_message(
     # ── Greeting intent ──
     if intent == Intent.GREETING:
         return (
-            f"👋 Hello! Welcome to {_greeting_store_name()}! How can I help you today?\n\n"
-            "You can ask me about our products, browse categories, check your orders, or search for something specific."
+            reply_text("greeting.welcome", store_name=_greeting_store_name())
         )
 
     # ── Order-specific handling ──
@@ -376,7 +376,7 @@ def generate_bot_message(
             total = order.get("total", "0")
             date_created = order.get("date_created", "")
 
-            msg = f"📦 **Your Last Order** (#{order_number})\n\n"
+            msg = (reply_text("order.last_order_title", order_number=order_number) + '\n\n')
             msg += f"**Status:** {status}\n"
             msg += f"**Date:** {_format_order_date(date_created)}\n"
             msg += f"**Total:** {CS}{total}\n\n"
@@ -398,7 +398,7 @@ def generate_bot_message(
             line_items = source_order.get("line_items", [])
             new_order = order_data[1] if len(order_data) > 1 else None
 
-            msg = f"🔄 **Reorder placed** (based on order #{source_number})\n\n"
+            msg = (reply_text("reorder.placed_title", order_number=source_number) + '\n\n')
             if line_items:
                 msg += "**Items reordered:**\n"
                 for item in line_items:
@@ -408,9 +408,9 @@ def generate_bot_message(
 
             if new_order and new_order.get("id"):
                 new_number = new_order.get("number", str(new_order.get("id", "")))
-                msg += f"\n✅ New order **#{new_number}** created successfully with status **Processing**."
+                msg += ('\n' + reply_text("reorder.created", new_order_number=new_number))
             else:
-                msg += "\n⚠️ Items identified — but the new order could not be created automatically. Please place the order manually or contact support."
+                msg += ('\n' + reply_text("reorder.not_created"))
 
             return msg
 
@@ -422,44 +422,38 @@ def generate_bot_message(
                 )
                 if intent == Intent.ORDER_HISTORY:
                     return (
-                        f"📭 You don't have any orders from {period}.\n\n"
+                        (reply_text("order_history.none_period_you", period=period) + '\n\n')
                     )
                 elif intent == Intent.LAST_ORDER:
                     return (
-                        f"📭 No orders found from {period}.\n\n"
+                        (reply_text("order_history.none_period", period=period) + '\n\n')
                     )
             # No date filter — distinguish logged-in-no-orders vs not logged in
             if customer_id:
                 if intent == Intent.LAST_ORDER:
                     return (
-                        "It looks like you haven't placed any orders yet! 🛍️\n\n"
-                        "Browse our products and place your first order."
+                        reply_text("order_history.none_yet")
                     )
                 elif intent == Intent.ORDER_HISTORY:
                     return (
-                        "You don't have any orders yet! 🛍️\n\n"
-                        "Browse our products and place your first order."
+                        reply_text("order_history.none_yet_short")
                     )
                 elif intent == Intent.REORDER:
                     return (
-                        "You don't have any previous orders to reorder from yet! 🛍️\n\n"
-                        "Browse our products and place your first order."
+                        reply_text("reorder.no_orders")
                     )
             else:
                 if intent == Intent.LAST_ORDER:
                     return (
-                        "I can show you your most recent order! 📦\n\n"
-                        "Please make sure you're logged in so I can retrieve your order history."
+                        reply_text("order.log_in_last_order")
                     )
                 elif intent == Intent.ORDER_HISTORY:
                     return (
-                        "I'd love to show your order history! 📦\n\n"
-                        "Please make sure you're logged in so I can retrieve your orders."
+                        reply_text("order.log_in_history")
                     )
                 elif intent == Intent.REORDER:
                     return (
-                        "I can reorder from your last purchase! 🔄\n\n"
-                        "Please make sure you're logged in first."
+                        reply_text("reorder.log_in")
                     )
 
     # ── Quick order / Order item / Place order ──
@@ -486,19 +480,15 @@ def generate_bot_message(
             elif hasattr(entities, 'quantity') and entities.quantity:
                 quantity = entities.quantity
             return (
-                f"✅ **Order #{order_number} placed successfully!**\n\n"
-                f"**Product:** {p_name}\n"
-                f"**Quantity:** {quantity}\n"
-                f"**Total:** {CS}{float(total):.2f}\n"
-                f"**Payment Mode:** {DEFAULT_PAYMENT_METHOD_TITLE}"
+                reply_text("order.placed_detail", order_number=order_number, product=p_name, quantity=quantity, currency=CS, total=format(float(total), '.2f'), payment_method=DEFAULT_PAYMENT_METHOD_TITLE)
             )
 
         if page_count > 0:
             p = products[0]
-            msg = f"Found **{p['name']}** 🎯\n\n"
+            msg = (reply_text("search.found_one", product=p['name']) + '\n\n')
             if p.get("price", 0) > 0:
                 msg += f"💰 Price: {CS}{p['price']:.2f}\n"
-            msg += "\n⚠️ Please log in to place an order."
+            msg += ('\n' + reply_text("order.log_in_to_order"))
             return msg
 
     # ── Product attribute info ──
@@ -508,27 +498,25 @@ def generate_bot_message(
         product_name = entities.product_name or "that product"
         target = getattr(entities, 'target_attribute', None) or 'options'
         return (
-            f"I couldn't find **{product_name}** in our catalog to check its {target} options. "
-            f"Try searching for it by name, or ask: *'Show me {product_name} products'*"
+            reply_text("options.product_not_found", product=product_name, option_type=target)
         )
     
     # ── Discount inquiry for a specific product ──
     if intent == Intent.DISCOUNT_INQUIRY and (entities.product_id or entities.product_name):
         target = entities.product_name or "that product"
         if page_count == 0:
-            return f"I couldn't find **{target}** in our catalog to check its sale status."
+            return reply_text("sale.not_found", product=target)
         p = products[0]
         name = p.get("name", target)
         price = float(p.get("price") or 0)
         sale_price = p.get("sale_price")
         if p.get("on_sale") and sale_price and float(sale_price) > 0:
             return (
-                f"Yes! 🏷️ **{name}** is on sale for {CS}{float(sale_price):.2f} "
-                f"(regular {CS}{price:.2f})."
+                reply_text("sale.on_sale_regular", product=name, currency=CS, sale_price=format(float(sale_price), '.2f'), price=format(price, '.2f'))
             )
         elif p.get("on_sale"):
-            return f"Yes! 🏷️ **{name}** is currently on sale at {CS}{price:.2f}."
-        return f"No, **{name}** isn't currently on sale. It's priced at {CS}{price:.2f}."
+            return reply_text("sale.on_sale", product=name, currency=CS, price=format(price, '.2f'))
+        return reply_text("sale.not_on_sale", product=name, currency=CS, price=format(price, '.2f'))
 
     # ── No products found ──
     if page_count == 0:
@@ -536,31 +524,24 @@ def generate_bot_message(
             target = entities.product_name or "that"
             if not entities.product_name:
                 return (
-                    "I'd love to show you similar items! 🔍\n\n"
-                    "Which specific product would you like to find alternatives for?"
+                    reply_text("search.alternatives_ask")
                 )
             return (
-                f"I couldn't find any direct alternatives for **{target}**. 😕\n\n"
-                "Try browsing its category to see all our other options!"
+                reply_text("search.no_alternatives", product=target)
             )
 
         # If they asked for a specific product AND specific attributes (e.g. Ansel in Charcoal)
         if entities.product_name and entities.attributes:
             attr_desc = _build_attribute_value_summary(entities.attributes)
             return (
-                f"I couldn't find **{entities.product_name}** matching **{attr_desc}**. 😕\n\n"
-                f"Try asking: *'What variations does {entities.product_name} come in?'* to see all available options."
+                reply_text("options.no_match", product=entities.product_name, options=attr_desc)
             )
             
         # Standard fallback for general generic searches
         context = _build_search_context_string(entities)
         search_desc = context if context else entities.product_name or entities.category_name or "your criteria"
         return (
-            f"I couldn't find any products matching {search_desc}. 😕\n\n"
-            "Try broadening your search or ask me about:\n"
-            "• Our product collections\n"
-            "• Available categories\n"
-            "• Specific finishes or colors"
+            reply_text("search.no_results", search=search_desc)
         )
 
     # ── Variation results ──
@@ -599,7 +580,7 @@ def generate_bot_message(
             and parent.get("type") == "variable"
             and not parent.get("variations")
         ):
-            return "This product is currently out of stock and unavailable."
+            return reply_text("product.out_of_stock_unavailable")
         
         def _get_var_label(v):
             """Safely build a variation label from either standard or custom API formats."""
@@ -623,12 +604,10 @@ def generate_bot_message(
             attr_desc = _build_attribute_value_summary(entities.attributes)
             
             if not variations:
-                return (
-                    f"I found **{parent['name']}** but couldn't find matching variations"
-                    + (f" for **{attr_desc}**" if attr_desc else "")
-                    + ". 😕\n\n"
-                    f"Try asking: *'What variations does {parent['name']} come in?'*"
-                )
+                if attr_desc:
+                    return reply_text("options.no_match_variations_for",
+                                      product=parent['name'], options=attr_desc)
+                return reply_text("options.no_match_variations", product=parent['name'])
                 
             msg = f"🎯 **{parent['name']}**" + (f" — {attr_desc}" if attr_desc else "") + "\n\n"    
             msg += f"Found **{len(variations)}** matching variation(s):\n\n"
@@ -688,7 +667,7 @@ def generate_bot_message(
             # "perfect match" would read as if it answered the whole request.
             match_intro = f"Here's what I found for {search_context}:"
         else:
-            match_intro = f"I found the perfect match for {search_context}! 🎯" if search_context else "I found the perfect match! 🎯"
+            match_intro = reply_text("search.perfect_match_for", search=search_context) if search_context else reply_text("search.perfect_match")
 
         msg = f"{match_intro}\n\n**{p['name']}**\n"
         
@@ -713,35 +692,33 @@ def generate_bot_message(
     if intent == Intent.CATEGORY_BROWSE:
         qualifier = _get_unresolved_category_qualifier(entities)
         if not entities.category_name:
-            msg += f"Here are our **{count}** product categories! 📂\n\n"
+            msg += (reply_text("search.categories_count", count=count) + '\n\n')
         elif qualifier:
             msg += (
-                f"We don't have a specific **{qualifier} {entities.category_name}** "
-                f"sub-category, but here are all **{count}** products for {search_context} — many of these work great for "
-                f"**{qualifier.lower()}** use! 📂\n\n"
+                (reply_text("search.no_subcategory", qualifier=qualifier, category=entities.category_name, count=count, search=search_context, qualifier_lower=qualifier.lower()) + '\n\n')
             )
         else:
-            msg += f"Here are **{count}** products for {search_context}! 📂\n\n"
+            msg += (reply_text("search.results_for_category", count=count, search=search_context) + '\n\n')
             
     elif intent in (Intent.FILTER_BY_ATTRIBUTE, Intent.PRODUCT_SEARCH, Intent.PRODUCT_BY_TAG, Intent.PRODUCT_BY_COLLECTION, Intent.PRODUCT_QUICK_SHIP):
         if search_context:
             _qualifier = " in total" if or_pair_breakdown else ""
-            msg += f"Found **{count}** products{_qualifier} for {search_context}! ✨\n\n"
+            msg += (reply_text("search.results_for", count=count, qualifier=_qualifier, search=search_context) + '\n\n')
         else:
-            msg += f"Found **{count}** products! 🛍️\n\n"
+            msg += (reply_text("search.results", count=count) + '\n\n')
 
     elif intent == Intent.MOST_POPULAR:
         if search_context:
-            msg += f"Here are our **{count}** most popular products for {search_context}! \n\n"
+            msg += (reply_text("search.popular_for", count=count, search=search_context) + ' \n\n')
         else:
-            msg += f"Here are our **{count}** most popular products! \n\n"
+            msg += (reply_text("search.popular", count=count) + ' \n\n')
 
     elif intent == Intent.RELATED_PRODUCTS:
         p_name = entities.product_name or "this item"
-        msg += f"Here are some products similar to **{p_name}** that you might like! ✨\n\n"
+        msg += (reply_text("search.similar", product=p_name) + '\n\n')
 
     elif intent == Intent.CATEGORY_LIST:
-        msg += f"Here are our product categories! 📂\n\n"
+        msg += (reply_text("search.categories") + '\n\n')
         for p in products[:MAX_DISPLAYED_ITEMS]:
             count_val = p.get('count', 0)
             count_str = f"({count_val} products)" if count_val > 0 else ""
@@ -752,10 +729,10 @@ def generate_bot_message(
 
     elif intent == Intent.HISTORICAL_SEARCH:
         p_name = entities.product_name or "that item"
-        msg += f"I see you previously ordered **{p_name}**! Here are some options that pair with it:\n\n"
+        msg += (reply_text("search.pairs_with", product=p_name) + '\n\n')
         
     else:
-        msg += f"Here are **{count}** products I found! 🛍️\n\n"
+        msg += (reply_text("search.results_found", count=count) + '\n\n')
 
     # 1. Determine exactly how many items are on this specific page
     displayed_count = len(products)
@@ -940,18 +917,18 @@ def _format_order_history_message(orders: List[dict], date_after: str = None,
     _build_order_history scopes those to CURRENT_USER_ID.
     """
     if not orders:
-        return "No orders found."
+        return reply_text("order_history.none")
     count = len(orders)
     verb = "is" if count == 1 else "are"
     order_word = "order" if count == 1 else "orders"
     if date_after:
         period = _describe_date_period(date_after, date_before)
         if scope == "all":
-            return f"📦 Here {verb} {count} {order_word} store-wide from {period}. Tap any to see full details."
-        return f"📦 Here {verb} your {count} {order_word} from {period}. Tap any to see full details."
+            return reply_text("order_history.store_period", is_are=verb, count=count, order_or_orders=order_word, period=period)
+        return reply_text("order_history.yours_period", is_are=verb, count=count, order_or_orders=order_word, period=period)
     if scope == "all":
-        return f"📦 Here {verb} the {count} most recent {order_word} store-wide. Tap any to see full details."
-    return f"📦 Here {verb} your {count} most recent {order_word}. Tap any to see full details."
+        return reply_text("order_history.store_recent", is_are=verb, count=count, order_or_orders=order_word)
+    return reply_text("order_history.yours_recent", is_are=verb, count=count, order_or_orders=order_word)
 
 
 def _generate_attribute_info_message(products: List[dict], entities: ExtractedEntities) -> str:
@@ -1022,9 +999,7 @@ def _generate_attribute_info_message(products: List[dict], entities: ExtractedEn
         return msg
 
     return (
-        f"I found **{product_name}** but couldn't retrieve its "
-        f"{', '.join(target_attrs)} options. "
-        f"Try: *'What variations does {product_name} come in?'*"
+        reply_text("options.not_retrieved", product=product_name, options=', '.join(target_attrs))
     )
 
 def _extract_variation_attributes(item: dict) -> list[dict]:
@@ -1053,7 +1028,7 @@ def format_order_detail(order: dict) -> str:
     CS = get_currency_symbol()
 
     if not order:
-        return "Order details not available."
+        return reply_text("order.detail_unavailable")
 
     order_number = order.get("number", str(order.get("id", "N/A")))
     status = order.get("status", "unknown").title()

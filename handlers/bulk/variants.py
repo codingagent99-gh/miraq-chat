@@ -19,6 +19,7 @@ from platform_config import current_backend
 from conversation_flow import FlowState
 from chat_logger import get_logger
 from handlers.chat_utils import default_pagination, _get_safe_options
+from reply_texts import reply_text
 
 logger = get_logger("miraq_chat")
 
@@ -567,9 +568,7 @@ def _ask_for_bulk_variant(
     )
     if _hint_not_in_catalog:
         _bot_message = (
-            f"I couldn't find **{_bad_hint}** for **{line['product_name']}** — "
-            f"that option isn't in the catalog. Please pick from the available "
-            f"options instead ({_line_label}):"
+            reply_text("bulk.option_not_found", option=_bad_hint, product=line['product_name'], line=_line_label)
         )
     elif _conflicting:
         # Name BOTH terms and blame neither. The rep may have wanted
@@ -583,19 +582,12 @@ def _ask_for_bulk_variant(
         if len(_conflicting) >= 2:
             _conf = " + ".join(f"**{t}**" for t in _conflicting)
             _bot_message = (
-                f"**{line['product_name']}** isn't made in {_conf} "
-                f"together, so I couldn't tell which one you wanted. Pick "
-                f"either one below and the other list updates to what's "
-                f"actually available with it — options that don't pair are "
-                f"struck through ({_line_label}):"
+                reply_text("bulk.not_together", product=line['product_name'], options=_conf, line=_line_label)
             )
         else:
             _conf = ", ".join(f"**{t}**" for t in _conflicting)
             _bot_message = (
-                f"{_conf} isn't available in that combination for "
-                f"**{line['product_name']}**. Pick the options you want "
-                f"below — anything that doesn't pair with your choice is "
-                f"struck through ({_line_label}):"
+                reply_text("bulk.combination_unavailable", options=_conf, product=line['product_name'], line=_line_label)
             )
     elif _still_bad:
         # A term that matched no option on any axis. Said out loud rather
@@ -610,9 +602,7 @@ def _ask_for_bulk_variant(
         if _resolved_axes and _open_axes:
             _settled = ", ".join(f"{v}" for v in _resolved_axes.values())
             _bot_message = (
-                f"**{line['product_name']}** — {_settled} is set. "
-                f"Just need the {', '.join(line.get('blank_variant_axes') or [])} "
-                f"({_line_label}):"
+                reply_text("bulk.need_option", product=line['product_name'], options_set=_settled, missing_options=', '.join(line.get('blank_variant_axes') or []), line=_line_label)
             )
         else:
             _bot_message = (

@@ -26,6 +26,7 @@ from typing import List
 from channels.common import (
     ChannelTurn, markdown_to_plain, split_text, truncate,
 )
+from reply_texts import reply_text
 
 TEXT_LIMIT         = 1000
 MAX_QUICK_REPLIES  = 13
@@ -35,7 +36,6 @@ ELEMENT_TITLE      = 80
 ELEMENT_SUBTITLE   = 80
 BUTTON_TITLE       = 20
 
-OPTIONS_PROMPT = "What would you like to do next?"
 
 # Instagram turns "#1304" into a hashtag link that opens a hashtag search, so
 # order numbers lose their "#" here ("Order #1304" -> "Order 1304"). Only a
@@ -112,7 +112,7 @@ def render_instagram(turn: ChannelTurn, recipient: str) -> List[dict]:
     options = turn.options[:MAX_QUICK_REPLIES]
     if options:
         if not messages:
-            messages.append({"text": OPTIONS_PROMPT})
+            messages.append({"text": reply_text("channel.options_prompt")})
         messages[-1]["quick_replies"] = [
             {"content_type": "text", "title": truncate(_no_hashtag_numbers(o.title), QUICK_REPLY_TITLE), "payload": o.id}
             for o in options

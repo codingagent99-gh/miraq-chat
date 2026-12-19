@@ -27,6 +27,7 @@ from formatters import _entities_to_dict
 from handlers.chat_utils import default_pagination
 from handlers.suggestion_builder import build_suggestions
 from handlers.search_refinement import describe_active_filters_labeled
+from reply_texts import reply_text
 
 logger = get_logger("miraq_chat")
 
@@ -116,8 +117,7 @@ def handle_empty_results(
         _term = entities.search_term
         _cat = entities.category_name or "products"
         _no_results_msg = (
-            f"I couldn't find any **{_term} {_cat.lower()}** in our catalog. "
-            f"We may not carry that specific type. "
+            (reply_text("search.no_type_in_category", term=_term, category=_cat.lower()) + ' ')
         )
         logger.info(
             f"Step 3.8: Unrecognized search_term='{_term}' returned 0 results — "
@@ -215,18 +215,15 @@ def handle_empty_results(
 
             if _labeled and _dimensions > 1:
                 suggestion_msg = (
-                    f"No products match all of these together:\n\n{_labeled}\n\n"
-                    f"Each filter on its own may have results — it's the combination "
-                    f"that's empty. Try removing one, or tap a filter below to drop it."
+                    reply_text("search.no_combination", filters=_labeled)
                 )
             elif _labeled:
                 suggestion_msg = (
-                    f"No products match {_labeled} in our catalog.\n\n"
-                    f"Try a different value, or browse all **{_cat}** instead."
+                    reply_text("search.no_match_in_category", filters=_labeled, category=_cat)
                 )
             else:
                 suggestion_msg = (
-                    f"I couldn't find any **{_cat}** matching your search. "
+                    (reply_text("search.no_match_category", category=_cat) + ' ')
                 )
             logger.info("Step 3.8: LLM retry produced no suggestion — using fallback no-results message")
 

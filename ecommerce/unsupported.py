@@ -33,52 +33,42 @@ implementing it and removing its entry — no other change required.
 """
 
 from models import Intent
+from reply_texts import reply_text
 
 # Surfaces that have no Shopify executor. Any call carrying one of these on a
 # Shopify deployment cannot be fulfilled.
 UNSUPPORTED_SURFACES = frozenset({"shopify_admin", "custom_plugin", "admin"})
 
-_DEFAULT_MESSAGE = (
-    "Sorry — I can't help with that on this store just yet. "
-    "I can search the catalogue, help you with your cart and checkout, "
-    "and look up your orders."
-)
+_DEFAULT_KEY = "unsupported.default"
 
 _DEFAULT_SUGGESTIONS = ["Browse products", "Show my orders", "View cart"]
 
-# Intent → (message, suggestions). Written to be honest about the limitation
-# and immediately useful — every message offers a route the user CAN take.
+# Intent → (reply key, suggestions); the text is in reply_texts.py. Written to
+# be honest about the limitation and immediately useful — every message offers
+# a route the user CAN take.
 _MESSAGES = {
     Intent.DISCOUNT_INQUIRY: (
-        "I can't pull up the full list of discounted products on this store. "
-        "I can still search the catalogue for you, and any active discount "
-        "will be applied at checkout.",
+        "unsupported.discounts",
         ["Browse products", "Show me the catalogue"],
     ),
     Intent.CLEARANCE_PRODUCTS: (
-        "I can't browse clearance items on this store. I can search the "
-        "catalogue for something specific though.",
+        "unsupported.clearance",
         ["Browse products", "Show me the catalogue"],
     ),
     Intent.PROMOTIONS: (
-        "I can't list current promotions on this store. Any active offer will "
-        "still apply at checkout.",
+        "unsupported.promotions",
         ["Browse products", "View cart"],
     ),
     Intent.UPDATE_CUSTOMER: (
-        "I can't update your account details from chat on this store. You can "
-        "change them in your account settings, and you'll be able to enter or "
-        "edit your delivery address during checkout.",
+        "unsupported.update_account",
         ["Browse products", "View cart", "Checkout"],
     ),
     Intent.FETCH_CUSTOMER: (
-        "I can't pull up your account details on this store. You'll find them "
-        "in your account settings.",
+        "unsupported.account_details",
         ["Browse products", "Show my orders"],
     ),
     Intent.PRODUCT_TYPES: (
-        "I can't list product types on this store, but I can show you the "
-        "categories or search for something specific.",
+        "unsupported.product_types",
         ["Show me the catalogue", "Browse products"],
     ),
     Intent.BULK_ORDER: (
@@ -87,9 +77,7 @@ _MESSAGES = {
         # routes/chat.py right before this module is consulted. Ordinary
         # multi-line ordering ("order 2 Harmony, 1 Marigold chip card") is
         # supported and never reaches this message.
-        "Ordering on behalf of other people isn't available on this store. "
-        "I can add several products to your own cart in one message though — "
-        "just list what you'd like.",
+        "unsupported.order_for_others",
         ["Browse products", "View cart"],
     ),
 }
@@ -110,4 +98,5 @@ def find_unsupported_call(api_calls):
 
 def message_for(intent):
     """Return (message, suggestions) for an unsupported intent."""
-    return _MESSAGES.get(intent, (_DEFAULT_MESSAGE, list(_DEFAULT_SUGGESTIONS)))
+    key, suggestions = _MESSAGES.get(intent, (_DEFAULT_KEY, _DEFAULT_SUGGESTIONS))
+    return reply_text(key), list(suggestions)

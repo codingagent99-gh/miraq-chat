@@ -20,6 +20,7 @@ import InstagramPage from "./pages/InstagramPage";
 import WhatsAppChatPage from "./pages/WhatsAppChatPage";
 import WhatsAppPage from "./pages/WhatsAppPage";
 import KnowledgePage from "./pages/KnowledgePage";
+import BotRepliesPage from "./pages/BotRepliesPage";
 import ConversationsPage from "./pages/ConversationsPage";
 import SettingsPage from "./pages/SettingsPage";
 
@@ -45,6 +46,7 @@ function AppNav({ knowledge }: { knowledge: boolean }) {
       </s-link>
       <s-link href={navHref(PATHS.channels)}>Channels</s-link>
       {knowledge && <s-link href={navHref(PATHS.knowledge)}>Knowledge</s-link>}
+      <s-link href={navHref(PATHS["bot-replies"])}>Bot replies</s-link>
       <s-link href={navHref(PATHS.conversations)}>Conversations</s-link>
       <s-link href={navHref(PATHS.settings)}>Settings</s-link>
     </s-app-nav>
@@ -241,6 +243,9 @@ export default function App() {
       break;
     case "knowledge":
       page = <KnowledgePage status={status} />;
+      break;
+    case "bot-replies":
+      page = <BotRepliesPage status={status} />;
       break;
     case "conversations":
       page = <ConversationsPage status={status} />;

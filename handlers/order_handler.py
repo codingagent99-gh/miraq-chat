@@ -30,6 +30,7 @@ from handlers.chat_utils import (
 )
 from ecommerce import endpoints
 from platform_config import current_backend
+from reply_texts import reply_text
 logger = get_logger("miraq_chat")
 
 # Products per reorder stock-check request; the search endpoint's page limit.
@@ -44,7 +45,7 @@ def handle_historical_search(intent, entities, order_data, customer_id, session_
         elapsed = time.time() - start_time
         return jsonify({
             "success": True,
-            "bot_message": "I'd love to check your past orders! 🔍\n\nPlease log in to view your history.",
+            "bot_message": reply_text("past.log_in"),
             "intent": intent.value,
             "products": [],
             "suggestions": ["Show all products"],
@@ -63,7 +64,7 @@ def handle_historical_search(intent, entities, order_data, customer_id, session_
             elapsed = time.time() - start_time
             return jsonify({
                 "success": True,
-                "bot_message": f"I couldn't find order #{specific_order_id} in your recent history. Please check the order number and try again!",
+                "bot_message": reply_text("past.order_not_found", order_number=specific_order_id),
                 "intent": intent.value,
                 "products": [],
                 "suggestions": ["Show my orders", "Browse products"],
@@ -93,7 +94,7 @@ def handle_historical_search(intent, entities, order_data, customer_id, session_
         elapsed = time.time() - start_time
         return jsonify({
             "success": True,
-            "bot_message": "It looks like you don't have any past orders yet. Try searching for a specific style or color!",
+            "bot_message": reply_text("past.none"),
             "intent": intent.value,
             "products": [],
             "suggestions": ["Browse categories", "Show all products"],
@@ -134,7 +135,7 @@ def handle_historical_search(intent, entities, order_data, customer_id, session_
             p_name = entities.product_name or "that product"
             return jsonify({
                 "success": True,
-                "bot_message": f"No, I don't see **{p_name}** in your recent order history. 😕",
+                "bot_message": reply_text("past.not_bought", product=p_name),
                 "intent": intent.value,
                 "products": [],
                 "suggestions": [f"Order {p_name}" if entities.product_name else "Browse products", "Show my orders"],
@@ -166,7 +167,7 @@ def handle_historical_search(intent, entities, order_data, customer_id, session_
         elapsed = time.time() - start_time
         return jsonify({
             "success": True,
-            "bot_message": f"No, I don't see any past purchases matching **{filter_str}**. 😕\n\nTry searching our full catalog!",
+            "bot_message": reply_text("past.no_match", filter=filter_str),
             "intent": intent.value,
             "products": [],
             "suggestions": ["Show all products"],
@@ -218,15 +219,15 @@ def handle_historical_search(intent, entities, order_data, customer_id, session_
 
     # Dynamic Yes/No conversational response
     if specific_order_id:
-        bot_message = f"Here are the products from order **#{specific_order_id}**! 📦\n\n"
+        bot_message = (reply_text("past.order_products", order_number=specific_order_id) + '\n\n')
     elif _filtered_on_product:
         p_name = entities.product_name or "that product"
-        bot_message = f"Yes, you have ordered **{p_name}** before! Here are the details of your past purchase(s): 🎯\n\n"
+        bot_message = (reply_text("past.bought_before", product=p_name) + '\n\n')
     elif _filtered_on_attrs:
         filter_str = " ".join(entities.tag_slugs + list(entities.attributes.values())).replace("-", " ") or "that description"
-        bot_message = f"Here are your previous purchases matching **{filter_str}**! 🎯\n\n"
+        bot_message = (reply_text("past.matching", filter=filter_str) + '\n\n')
     else:
-        bot_message = "Here are your recent purchases: 🎯\n\n"
+        bot_message = (reply_text("past.recent") + '\n\n')
         
     if purchased_items_text:
         bot_message += "You specifically ordered:\n" + "\n".join(purchased_items_text) + "\n\n"
@@ -271,7 +272,7 @@ def handle_reorder(intent, entities, order_data, customer_id, session_id, page, 
     # INTERCEPT: If they didn't provide an order ID and didn't explicitly say "last order"
     if not entities.order_id and not getattr(entities, 'explicit_last_order', False):
         elapsed = time.time() - start_time
-        bot_msg = "Which order would you like to reorder? 🔄\n\nPlease provide the order number (e.g., #12345), or simply say 'my last order'."
+        bot_msg = reply_text("reorder.which")
         
         return jsonify({
             "success": True,
@@ -396,7 +397,7 @@ def handle_reorder(intent, entities, order_data, customer_id, session_id, page, 
         # Block the order and notify the user!
         return jsonify({
             "success": True,
-            "bot_message": f"I'm sorry, but I cannot duplicate this order because the following items are currently out of stock: **{oos_names}**.",
+            "bot_message": reply_text("reorder.out_of_stock", items=oos_names),
             "intent": intent.value,
             "products": [],
             "suggestions": ["Show my orders", "Browse products", "Cancel"],
@@ -426,19 +427,13 @@ def handle_reorder(intent, entities, order_data, customer_id, session_id, page, 
         if checkout_url:
             logger.info(f"Step 3.5: Shopify reorder checkout link built | source_order={source_ref} | items={len(items)}")
             bot_message = (
-                f"🛒 **Your reorder is ready** (items from order #{source_ref})\n\n"
-                f"{item_lines}\n\n"
-                f"[Continue to checkout]({checkout_url}) to review your order and pay "
-                f"on the store's secure checkout."
+                reply_text("reorder.ready_link", order_number=source_ref, items=item_lines, checkout_url=checkout_url)
             )
             suggestions = ["Show my orders", "Browse products"]
         else:
             logger.warning(f"Step 3.5: Shopify reorder — no variant IDs for a checkout link | source_order={source_ref}")
             bot_message = (
-                f"🔄 **Items identified** (from order #{source_ref})\n\n"
-                f"{item_lines}\n\n"
-                "⚠️ I couldn't prepare a checkout link for these items. You can add them "
-                "to your cart from the store, or contact support."
+                reply_text("reorder.no_link", order_number=source_ref, items=item_lines)
             )
             suggestions = ["Show my orders", "Browse products", "Contact support"]
         return jsonify({
@@ -551,8 +546,7 @@ def _reorder_via_cart(intent, source_order, source_line_items, session_id, page,
         if not channel_site:
             logger.info(f"Step 3.5: Woo reorder from a channel — no browser cart | source_order={source_ref}")
             return _reply(
-                "I can only put a reorder in your cart from the store's website. "
-                "Please open the store and ask me again there.",
+                reply_text("reorder.website_only"),
                 ["Show my orders", "Browse products"],
             )
 
@@ -618,8 +612,7 @@ def _reorder_via_cart(intent, source_order, source_line_items, session_id, page,
     if not actions:
         logger.warning(f"Step 3.5: Woo reorder produced no addable lines | source_order={source_ref}")
         return _reply(
-            f"🔄 I couldn't add the items from order #{source_ref} to your cart "
-            f"({', '.join(failed)}). Search for them and pick the options you want.",
+            reply_text("reorder.add_failed", order_number=source_ref, items=', '.join(failed)),
             ["Show my orders", "Browse products", "Contact support"],
         )
 
@@ -627,15 +620,14 @@ def _reorder_via_cart(intent, source_order, source_line_items, session_id, page,
         return _reorder_link_reply(_reply, actions, added, failed, source_ref, channel_site, cart_mod)
 
     bot_message = (
-        f"🛒 **Reorder added to your cart** (items from order #{source_ref})\n\n"
+        (reply_text("reorder.added", order_number=source_ref) + '\n\n')
         + "\n".join(added)
     )
     if failed:
         bot_message += (
-            f"\n\nI couldn't add {', '.join(failed)}. The options on that item "
-            "need to be picked again, so search for it and choose the one you want."
+            ('\n\n' + reply_text("reorder.some_failed", items=', '.join(failed)))
         )
-    bot_message += "\n\nReview your cart, then check out when you're ready."
+    bot_message += ('\n\n' + reply_text("reorder.review_cart"))
 
     actions.append(build_open_cart_panel())
     logger.info(
@@ -658,18 +650,16 @@ def _reorder_link_reply(_reply, actions, added, failed, source_ref, site_url, ca
     if not url:
         logger.warning(f"Step 3.5: Woo channel reorder link too long | source_order={source_ref} | lines={len(lines)}")
         return _reply(
-            f"🔄 Order #{source_ref} has too many items to reorder from this chat. "
-            "Please reorder it on the store's website.",
+            reply_text("reorder.too_many", order_number=source_ref),
             ["Show my orders", "Browse products"],
         )
-    bot_message = f"🛒 **Reorder ready** (items from order #{source_ref})\n\n" + "\n".join(added)
+    bot_message = (reply_text("reorder.ready", order_number=source_ref) + '\n\n') + "\n".join(added)
     skipped = list(failed) + list(too_many)
     if skipped:
         bot_message += (
-            f"\n\nI couldn't include {', '.join(skipped)}. The options on that item "
-            "need to be picked again, so search for it and choose the one you want."
+            ('\n\n' + reply_text("reorder.some_skipped", items=', '.join(skipped)))
         )
-    bot_message += f"\n\n{cart_mod.CHECKOUT_TEXT}"
+    bot_message += f"\n\n{reply_text("cart.checkout_channel")}"
     logger.info(f"Step 3.5: Woo channel reorder → cart link | source_order={source_ref} | "
                 f"lines={len(lines)} | skipped={len(skipped)}")
     return _reply(
@@ -715,13 +705,13 @@ def handle_order_status(intent, entities, order_data, customer_id, session_id, p
     # searched — "no orders for X from the last week", not a generic miss.
     if not order_data:
         if lookup_email and period:
-            msg = f"I couldn't find any orders for **{lookup_email}** from {period}."
+            msg = reply_text("order_status.none_email_period", email=lookup_email, period=period)
         elif lookup_email:
-            msg = f"I couldn't find any orders for **{lookup_email}**."
+            msg = reply_text("order_status.none_email", email=lookup_email)
         elif period:
-            msg = f"I couldn't find any orders from {period}."
+            msg = reply_text("order_status.none_period", period=period)
         else:
-            msg = "I couldn't find any recent orders on your account."
+            msg = reply_text("order_status.none")
         return jsonify({
             "success": True,
             "bot_message": msg,
@@ -751,13 +741,13 @@ def handle_order_status(intent, entities, order_data, customer_id, session_id, p
     # (Bot text is suppressed by the frontend when order cards render; the copy
     # below is an accessibility/fallback string only.)
     if lookup_email and period:
-        bot_msg = f"I found {len(order_data)} orders for **{lookup_email}** from {period}. Tap one to see its status."
+        bot_msg = reply_text("order_status.found_email_period", count=len(order_data), email=lookup_email, period=period)
     elif lookup_email:
-        bot_msg = f"I found {len(order_data)} orders for **{lookup_email}**. Tap one to see its status."
+        bot_msg = reply_text("order_status.found_email", count=len(order_data), email=lookup_email)
     elif period:
-        bot_msg = f"I found {len(order_data)} orders from {period}. Tap one to see its status."
+        bot_msg = reply_text("order_status.found_period", count=len(order_data), period=period)
     else:
-        bot_msg = f"I found {len(order_data)} recent orders. Tap one to see its status."
+        bot_msg = reply_text("order_status.found", count=len(order_data))
 
     from handlers.chat_utils import format_order_for_frontend
     return jsonify({
@@ -845,7 +835,7 @@ def handle_quick_order(
         from formatters import format_product
         return jsonify({
             "success": True,
-            "bot_message": f"I'm so sorry, but **{_order_product_name}** is currently out of stock!",
+            "bot_message": reply_text("order.out_of_stock", product=_order_product_name),
             "intent": intent.value,
             "products": [format_product(_order_product_raw)],
             "suggestions": ["Show similar products", "Browse categories"],
@@ -977,7 +967,7 @@ def handle_quick_order(
             )
 
     variant_suffix = f" ({variant_label})" if variant_label else ""
-    cart_msg = f"Got it — add **{_order_product_name}**{variant_suffix} ×{quantity} to your cart?"
+    cart_msg = reply_text("cart.confirm_add", product=_order_product_name, variant=variant_suffix, quantity=quantity)
 
     elapsed = time.time() - start_time
     return jsonify({

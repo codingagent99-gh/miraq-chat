@@ -26,6 +26,7 @@ from flask import jsonify
 from models import ExtractedEntities
 from conversation_flow import FlowState
 from handlers.chat_utils import default_pagination
+from reply_texts import reply_text
 
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
@@ -70,9 +71,7 @@ def build_refinement_prompt(
         attr_disp     = c["key"].replace("-", " ").title()
 
         bot_message = (
-            f"You're currently looking at **{existing_disp}** {attr_disp.lower()} products. "
-            f"Would you like to narrow to products available in "
-            f"**both {existing_disp} and {incoming_disp}**, or switch to {incoming_disp} only?"
+            reply_text("search.narrow_prompt", current_value=existing_disp, option_type=attr_disp.lower(), new_value=incoming_disp)
         )
         suggestion_buttons = [
             "Show both",
@@ -87,9 +86,7 @@ def build_refinement_prompt(
             f"{c['key'].replace('-', ' ')}: {_display(c['incoming'])}" for c in conflicts
         )
         bot_message = (
-            f"You're currently filtering by **{existing_summary}**. "
-            f"Would you like to add **{incoming_summary}** to your current filters, "
-            f"or replace them?"
+            reply_text("search.add_filter_prompt", current_filters=existing_summary, new_filters=incoming_summary)
         )
         suggestion_buttons = [
             "Add to current",

@@ -25,6 +25,7 @@ from ecommerce.unsupported import message_for as unsupported_message_for
 from handlers.chat_utils import default_pagination
 from platform_config import current_backend
 from store_registry import get_store_loader
+from reply_texts import reply_text
 
 logger = get_logger("miraq_chat")
 
@@ -51,9 +52,7 @@ def _woo_message(wp_base_url):
     account_url = account_page_url(wp_base_url, WOO_EDIT_ACCOUNT_PATH, "edit-account")
     if not (address_url and account_url):
         return (
-            "I can't change your account details from chat. You can update them "
-            "yourself on the store under My Account → Addresses (billing and "
-            "delivery) or My Account → Account details (name and email)."
+            reply_text("account.cant_change")
         ), False
     return (
         "I can't change your account details from chat, but you can update them "

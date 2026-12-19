@@ -38,6 +38,7 @@ from urllib.parse import urlparse
 from flask import jsonify
 
 from handlers.chat_utils import default_pagination
+from reply_texts import reply_text
 
 INTENT = "document_question"
 FLOW_STATE_CHOICE = "awaiting_doc_or_products"
@@ -83,9 +84,9 @@ def answer_body(match, also=None) -> dict:
     if u.is_faq:
         intro = "Here's the answer from the store's FAQ:"
     elif u.source == "store":
-        intro = f"Here's what the store's {u.doc_title} says:"
+        intro = reply_text("docs.store_says", page=u.doc_title)
     else:
-        intro = f"Here's what the {u.doc_title} says:"
+        intro = reply_text("docs.says", page=u.doc_title)
     first, last, leads = match.span
     chunks = quote_chunks(match.pieces, first, last, leads) or [""]
     quote = f"**{u.heading}**\n\n{chunks[0]}"
@@ -101,7 +102,7 @@ def answer_body(match, also=None) -> dict:
     if referred is not None:
         meta["document"]["referred"] = referred
     if u.link:
-        parts.append(f"Read more: [{_host(u.page_url or u.link)}]({u.link})")
+        parts.append(reply_text("docs.read_more", site=_host(u.page_url or u.link), link=u.link))
         meta["document"]["button"] = {"label": f"Read the {u.doc_title}"[:60], "short": "Read more",
                                       "url": u.link}
         document["link"] = u.link
@@ -146,10 +147,9 @@ def menu_page(pending: dict, page_no: int) -> dict:
     shown = options[start:start + MENU_PAGE]
     end = start + len(shown)
     if total <= MENU_PAGE:
-        text = f"The {doc_title} covers several topics. Which part would you like to see?"
+        text = reply_text("docs.menu", page=doc_title)
     elif start == 0:
-        text = (f"The {doc_title} covers {total} topics ({start + 1}–{end} shown). "
-                f"Which part would you like to see?")
+        text = reply_text("docs.menu_paged", page=doc_title, total=total, first=start + 1, last=end)
     else:
         text = f"More topics in the {doc_title} ({start + 1}–{end} of {total}):"
     chips = [o["title"] for o in shown] + ([CHIP_MORE_TOPICS] if end < total else [])
@@ -165,8 +165,7 @@ def menu_page(pending: dict, page_no: int) -> dict:
 def not_found_body(match) -> dict:
     passages = [match.unit.key] + [m.unit.key for m in match.others]
     return {
-        "bot_message": ("I couldn't find an answer to that in the store's information pages. "
-                        "Our team can help you with it directly."),
+        "bot_message": (reply_text("docs.not_found")),
         "suggestions": list(_NOT_FOUND_CHIPS),
         "metadata": {"document": {"not_found": True, "passages": passages}},
     }
@@ -174,8 +173,7 @@ def not_found_body(match) -> dict:
 
 def choice_body(match) -> dict:
     return {
-        "bot_message": (f"I can answer that from the {match.unit.doc_title}, "
-                        f"or show you matching products. Which would you like?"),
+        "bot_message": (reply_text("docs.page_or_products", page=match.unit.doc_title)),
         "suggestions": [CHOICE_DOCUMENT, CHOICE_PRODUCTS, CHOICE_OTHER],
         "metadata": {"document": {"choice": True, "doc": match.unit.doc_title, "passage": match.unit.key}},
         "flow_state": FLOW_STATE_CHOICE,

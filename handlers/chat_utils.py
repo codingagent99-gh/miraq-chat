@@ -14,6 +14,7 @@ from conversation_flow import FlowState
 from chat_logger import get_logger
 from ecommerce import endpoints
 from store_registry import get_store_loader
+from reply_texts import reply_text
 
 logger = get_logger("miraq_chat")
 
@@ -650,7 +651,7 @@ def build_out_of_stock_response(product_name: str, product_raw: dict, intent, se
             
     return jsonify({
         "success": True,
-        "bot_message": f"I'm so sorry, but **{product_name}** is currently out of stock! 😔\n\nPlease feel free to explore our other options.",
+        "bot_message": reply_text("product.out_of_stock_sorry", product=product_name),
         "intent": intent.value,
         "products": [format_product(product_raw)] if product_raw else [],
         "suggestions": suggestions,
@@ -831,13 +832,11 @@ def build_variant_prompt(
     
     if not options:
         return (
-            f"I'd love to order **{product_name}** for you! "
-            "Which variant would you like? Please specify your options."
+            reply_text("options.which_variant", product=product_name)
         )
 
     msg = (
-        f"I'd love to order **{product_name}** for you! "
-        "To make sure I get the right one, please choose from the following options:\n\n"
+        (reply_text("options.choose_variant", product=product_name) + '\n\n')
     )
     for axis, opts in options.items():
         msg += f"• **{axis}:** {', '.join(opts)}\n"

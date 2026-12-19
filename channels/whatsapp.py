@@ -22,6 +22,7 @@ from typing import List
 from channels.common import (
     ChannelTurn, ReplyOption, markdown_to_whatsapp, split_text, truncate,
 )
+from reply_texts import reply_text
 
 TEXT_LIMIT          = 4096
 INTERACTIVE_BODY    = 1024
@@ -34,9 +35,6 @@ ROW_TITLE           = 24
 ROW_DESCRIPTION     = 72
 SECTION_TITLE       = 24
 CTA_TEXT            = 20
-
-OPTIONS_PROMPT = "What would you like to do next?"
-LINK_PROMPT    = "Tap below to continue."
 
 
 def _envelope(to: str, msg_type: str, content: dict) -> dict:
@@ -72,7 +70,7 @@ def _cta_label(link) -> str:
 def _cta(to: str, link) -> dict:
     return _envelope(to, "interactive", {
         "type": "cta_url",
-        "body": {"text": LINK_PROMPT},
+        "body": {"text": reply_text("channel.link_prompt")},
         "action": {
             "name": "cta_url",
             "parameters": {"display_text": truncate(_cta_label(link), CTA_TEXT), "url": link.url},
@@ -145,7 +143,7 @@ def render_whatsapp(turn: ChannelTurn, to: str) -> List[dict]:
     messages.extend(_cta(to, link) for link in turn.links)
 
     if has_options:
-        body = inline_body or OPTIONS_PROMPT
+        body = inline_body or reply_text("channel.options_prompt")
         if _fits_buttons(turn):
             messages.append(_buttons(to, body, turn.suggestions))
         else:

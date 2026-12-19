@@ -42,6 +42,7 @@ from models import ExtractedEntities
 from conversation_flow import FlowState
 from handlers.chat_utils import default_pagination
 from handlers.search_refinement import describe_active_filters_labeled, describe_active_filters
+from reply_texts import reply_text
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
 
@@ -90,8 +91,7 @@ def build_no_results_prompt(
 
     if carried_label:
         bot_message = (
-            f"I don't see any products matching {new_label} along with "
-            f"your current filters ({carried_label})."
+            reply_text("search.no_match_with_filters", new_filter=new_label, current_filters=carried_label)
         )
         suggestion_buttons = [
             f"Search {new_summary}",
@@ -102,7 +102,7 @@ def build_no_results_prompt(
         # No carried-over filters to blame — just this turn's filter alone
         # returned nothing. Skip the second option since there's nothing
         # else to fall back to besides a fresh search.
-        bot_message = f"I don't see any products matching {new_label}."
+        bot_message = reply_text("search.no_match_filter", new_filter=new_label)
         suggestion_buttons = [
             "New Search",
         ]

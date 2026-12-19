@@ -8,6 +8,7 @@ import type {
   StoreInfo,
   StoreInfoChoices,
   InstagramAttempt,
+  Replies,
   InstagramChooseResult,
   InstagramSettings,
   WhatsAppSettings,
@@ -28,11 +29,13 @@ import type {
 /** 202: the backend is still installing this store — try again shortly. */
 export class SetupInProgress extends Error {}
 
-/** Any other non-2xx answer. The message is the backend's `error`, if any. */
+/** Any other non-2xx answer. The message is the backend's `error`, if any;
+ *  `errors` holds per-item messages where the backend sends them (Bot replies). */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly errors?: Record<string, string>,
   ) {
     super(message);
   }
@@ -54,13 +57,15 @@ async function call<T>(path: string, method: "GET" | "POST", body?: unknown): Pr
   if (res.status === 202) throw new SetupInProgress("setup in progress");
   if (!res.ok) {
     let message = `HTTP ${res.status}`;
+    let errors: Record<string, string> | undefined;
     try {
       const body = await res.json();
       if (body?.error) message = String(body.error);
+      if (body?.errors && typeof body.errors === "object") errors = body.errors;
     } catch {
       // not JSON — keep the HTTP status
     }
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, errors);
   }
   return (await res.json()) as T;
 }
@@ -128,3 +133,10 @@ export const fetchSupport = () => call<Handoff>("admin/support", "GET");
 
 export const saveSupport = (settings: HandoffSettings) =>
   call<Handoff>("admin/support", "POST", settings);
+
+/** Bot replies: every standard message with the store's wording. */
+export const fetchReplies = () => call<Replies>("admin/replies", "GET");
+
+/** Save changed messages, {key: text}; "" puts one back to its default. */
+export const saveReplies = (replies: Record<string, string>) =>
+  call<Replies>("admin/replies", "POST", { replies });

@@ -43,6 +43,7 @@ from handlers.bulk.common import _BULK_STATE_KEYS
 from handlers.bulk.orders import _build_bulk_confirmation_response
 import re
 import difflib
+from reply_texts import reply_text
 
 __all__ = [
     "handle_bulk_order_trigger",
@@ -72,9 +73,9 @@ def handle_cancel_bulk_order(user_context, conversation, page, start_time):
     elapsed = round((time.time() - start_time) * 1000)
 
     bot_message = (
-        "Order cancelled. What else can I help you with?"
+        reply_text("bulk.cancelled_one")
         if is_single_self_order
-        else "Bulk order cancelled. What else can I help you with?"
+        else reply_text("bulk.cancelled")
     )
 
     return jsonify({
@@ -115,10 +116,7 @@ def handle_bulk_order_trigger(conversation, user_context, page, start_time):
     return jsonify({
         "success": True,
         "bot_message": (
-            "Tell me everything you'd like to order, with as many products "
-            "as you like, and I'll add them all to your cart.\r\n\r\n"
-            "**Example:**\r\n"
-            "*Order 20 Harmony White, 15 Coral Grey*"
+            reply_text("bulk.start")
         ),
         "intent": "guided_flow",
         "products": [],
@@ -157,7 +155,7 @@ def handle_bulk_order_input(message, store_loader, conversation, user_context, p
         return jsonify({
             "success": True,
             "bot_message": (
-                "I couldn't parse any order lines from that. Please try again."
+                reply_text("bulk.not_parsed")
             ),
             "intent": "guided_flow",
             "products": [],
@@ -292,13 +290,13 @@ def handle_bulk_order_input(message, store_loader, conversation, user_context, p
         flag_modified(conversation, "context_data")
 
         already_resolved = [l for l in lines_as_dicts if not l.get("unresolved")]
-        resolved_note = f"\r\n\r\n{len(already_resolved)} other line(s) already resolved." if already_resolved else ""
+        resolved_note = ('\r\n\r\n' + reply_text("bulk.others_resolved", count=len(already_resolved))) if already_resolved else ""
 
         elapsed = round((time.time() - start_time) * 1000)
         return jsonify({
             "success": True,
             "bot_message": (
-                f"What product and quantity would you like to order?{resolved_note}"
+                reply_text("bulk.which_product", resolved_note=resolved_note)
             ),
             "intent": "guided_flow",
             "products": [],
@@ -466,7 +464,7 @@ def handle_bulk_product_reply(message, store_loader, conversation, user_context,
         elapsed = round((time.time() - start_time) * 1000)
         return jsonify({
             "success": True,
-            "bot_message": "What product and quantity would you like to order?",
+            "bot_message": reply_text("bulk.which_product", resolved_note=""),
             "intent": "guided_flow",
             "products": [],
             "suggestions": ["Cancel"],
@@ -560,8 +558,8 @@ def _build_quantity_prompt(line: dict) -> str:
     product = line['product_name']
     customer = line['customer_display_name']
     if line.get('is_self_order'):
-        return f"How many **{product}** shall I order?"
-    return f"How many **{product}** for **{customer}**?"
+        return reply_text("bulk.how_many", product=product)
+    return reply_text("bulk.how_many_for", product=product, customer=customer)
 
 # ══════════════════════════════════════════════════════════════
 # ── Public: handle_bulk_quantity_reply ──
@@ -592,8 +590,7 @@ def handle_bulk_quantity_reply(message, store_loader, conversation, user_context
         return jsonify({
             "success":     True,
             "bot_message": (
-                f"Please enter a quantity for **{line['product_name']}** "
-                f"(e.g. 1, 5, 10):"
+                reply_text("bulk.enter_quantity", product=line['product_name'])
             ),
             "intent":      "guided_flow",
             "products":    [],

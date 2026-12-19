@@ -43,6 +43,7 @@ import secrets
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 from urllib.parse import quote, urlencode
+from reply_texts import reply_text
 
 CART_CONTEXT_KEY = "channel_cart"
 ADD_ACTION       = "SHOPIFY_ADD_TO_CART"
@@ -58,12 +59,6 @@ WOO_MAX_URL      = 1900
 MAX_LINES = 50
 MAX_QTY   = 999
 _SUMMARY_LINES = 5
-
-EMPTY_CART_TEXT = "Your cart is empty. Tell me what you'd like to add and I'll put it in."
-CHECKOUT_TEXT   = "Tap below to review your order and pay on the store's secure checkout."
-CART_FULL_TEXT  = "Your cart is full ({max} different items), so I couldn't add: {names}."
-CART_TOO_LONG_TEXT = ("Your cart has too many different items to open from this chat. "
-                      "Please finish on the store's website.")
 
 
 @dataclass
@@ -256,5 +251,4 @@ def added_text(actions) -> str:
         parts.append(f"{p.get('name') or 'Item'} ×{p.get('quantity') or 1}")
     if not parts:
         return ""
-    return ("Added to your cart: " + ", ".join(parts) +
-            ".\nSay \"view cart\" or \"checkout\" when you're ready.")
+    return reply_text("cart.added_channel", items=", ".join(parts))

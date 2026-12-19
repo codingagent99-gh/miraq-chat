@@ -149,6 +149,7 @@ from parsers.bulk_order_parser import (
     COMPANY_SCOPE_TAIL_RE, EXPLICIT_COMPANY_SCOPE_RE,
     FIELD_CLAUSE_SCOPE_TAIL_RE, FIELD_CLAUSE_MARKER_WORDS,
 )
+from reply_texts import reply_text
 
 
 def _recipient_scope_tokens(message: str, is_bulk: bool = False) -> list:
@@ -451,7 +452,7 @@ def _handle_cart_flow(action, user_context, conversation, store_loader, page, st
         elapsed = round((time.time() - start_time) * 1000)
         return jsonify({
             "success":     True,
-            "bot_message": f"Got it — add **{name}**{variant_suffix} ×{qty} to your cart?",
+            "bot_message": reply_text("cart.confirm_add", product=name, variant=variant_suffix, quantity=qty),
             "intent":      "guided_flow",
             "products":    [],
             "suggestions": ["Yes, add it", "No thanks"],
@@ -503,8 +504,7 @@ def _handle_cart_flow(action, user_context, conversation, store_loader, page, st
             return jsonify({
                 "success":     True,
                 "bot_message": (
-                    f"I need to know which version of **{name}** you'd like "
-                    "before I add it to your cart."
+                    reply_text("options.pick_before_add", product=name)
                 ),
                 "intent":      Intent.ADD_TO_CART.value,
                 "suggestions": ["Show me the options", "Cancel"],
@@ -518,7 +518,7 @@ def _handle_cart_flow(action, user_context, conversation, store_loader, page, st
 
         return jsonify({
             "success":     True,
-            "bot_message": f"Adding **{name}** ×{qty} to your cart…",
+            "bot_message": reply_text("cart.adding_qty", product=name, quantity=qty),
             "intent":      Intent.ADD_TO_CART.value,
             "suggestions": ["Proceed to checkout", "Continue shopping", "View cart"],
             "session_id":  str(conversation.id),
@@ -531,7 +531,7 @@ def _handle_cart_flow(action, user_context, conversation, store_loader, page, st
         elapsed = round((time.time() - start_time) * 1000)
         return jsonify({
             "success":     True,
-            "bot_message": "No problem! What else are you looking for?",
+            "bot_message": reply_text("flow.no_add"),
             "intent":      "browse",
             "products":    [],
             "suggestions": ["Browse Products", "View categories", "View cart"],
@@ -594,8 +594,7 @@ def _maybe_attach_address_proposal(
 
         summary = address_summary(parsed)
         response_data["bot_message"] = (
-            f"I noticed an address — **{summary}**. "
-            "Would you like to use it for shipping?"
+            reply_text("account.use_address", address=summary)
         )
         response_data["suggestions"] = [
             "Use the new address",
@@ -649,12 +648,12 @@ def _build_typo_correction_note(corrections: list, found_results: bool = True) -
     if len(corrections) == 1:
         c = corrections[0]
         if found_results:
-            return f"Couldn't find \"{c['original']}\" — showing results for **{c['corrected']}** instead."
-        return f"I corrected \"{c['original']}\" to **{c['corrected']}**."
+            return reply_text("search.typo_switched", original=c['original'], corrected=c['corrected'])
+        return reply_text("search.typo_corrected", original=c['original'], corrected=c['corrected'])
     pairs = ", ".join(f"\"{c['original']}\" → **{c['corrected']}**" for c in corrections)
     if found_results:
-        return f"Couldn't find an exact match for a couple of terms, so I corrected: {pairs}."
-    return f"I corrected a couple of terms: {pairs}."
+        return reply_text("search.typos_switched", corrections=pairs)
+    return reply_text("search.typos_corrected", corrections=pairs)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1353,7 +1352,7 @@ def _check_empty_order(intent, entities, conversation, page, start_time):
     elapsed = time.time() - start_time
     return _finalize_turn(conversation, jsonify({
         "success":     True,
-        "bot_message": "To place an order, please include the product name! For example, you can type: **'I want to order Plumeria'**.",
+        "bot_message": reply_text("order.need_product_name"),
         "intent":      "clarification_needed",
         "products":    [],
         "suggestions": ["Show me the catalog", "Cancel"],
@@ -1398,15 +1397,6 @@ def _execute_loader_memory_call(call) -> list:
 
 _ACCOUNT_INTENTS = ORDER_INTENTS | {Intent.FETCH_CUSTOMER, Intent.UPDATE_CUSTOMER}
 
-_SIGN_IN_TEXT = (
-    "To show your orders, please sign in once with your account at this store. "
-    "It only takes a moment, and you won't need to do it again on this chat."
-)
-_SIGN_IN_UNAVAILABLE_TEXT = (
-    "I can't show order or account details in this chat yet. You can see them "
-    "on our website, and I'm happy to help with products here."
-)
-
 
 def _channel_sign_in_prompt(intent, conversation, page):
     """A Sign in button for a channel guest asking about their orders or account.
@@ -1428,7 +1418,7 @@ def _channel_sign_in_prompt(intent, conversation, page):
     }
     import channel_link
     if not ident.channel_user_id or not channel_link.sign_in_available(g.tenant):
-        return jsonify({**base, "bot_message": _SIGN_IN_UNAVAILABLE_TEXT, "actions": [],
+        return jsonify({**base, "bot_message": reply_text("signin.not_available_channel"), "actions": [],
                         "metadata": {"sign_in_required": True, "sign_in_available": False}}), 200
 
     url = channel_link.create_link_request(
@@ -1437,13 +1427,10 @@ def _channel_sign_in_prompt(intent, conversation, page):
     logger.info(f"channel sign-in: link sent | intent={intent.value} | channel={ident.channel}")
     return jsonify({
         **base,
-        "bot_message": _SIGN_IN_TEXT,
+        "bot_message": reply_text("signin.prompt_channel"),
         "actions": [{"type": "SHOW_SIGN_IN", "payload": {"url": url, "label": "Sign in to your account"}}],
         "metadata": {"sign_in_required": True, "sign_in_available": True},
     }), 200
-
-
-_ALREADY_SIGNED_IN_TEXT = "You're already signed in, so I can show your orders here."
 
 
 def _sign_in_request_reply(conversation, page, start_time):
@@ -1463,21 +1450,18 @@ def _sign_in_request_reply(conversation, page, start_time):
             return prompt
 
     if not ident.is_guest:
-        text = _ALREADY_SIGNED_IN_TEXT
+        text = reply_text("signin.already")
         if ident.source == "channel":
             import channel_link
             link = channel_link.find_link(ident.channel, ident.channel_user_id)
             who = getattr(link, "email_display", None) if link is not None else None
-            text = (f"You're already signed in{' as ' + who if who else ''}, so I can show your "
-                    "orders here. Not you? Reply Sign out.")
+            text = reply_text("signin.already_channel", as_email=' as ' + who if who else '')
         suggestions = ["Show my orders", "Browse products"]
         kind = "signed_in"
     else:
         login_url = _store_login_url()
-        text = (f"You can sign in on the store's [login page]({login_url}). After that, I can "
-                "show your orders here." if login_url else
-                "You can sign in with the account link at the top of the store. After that, "
-                "I can show your orders here.")
+        text = (reply_text("signin.login_page", login_url=login_url) if login_url else
+                reply_text("signin.account_link"))
         suggestions = ["Browse products"]
         kind = "website_login_link"
     logger.info(f"sign-in request: {kind} | source={ident.source}")
@@ -1547,12 +1531,6 @@ def _store_unreachable(api_responses) -> bool:
         if status is not None and status < 500:
             return False
     return True
-
-
-_STORE_UNREACHABLE_MESSAGE = (
-    "I'm having trouble reaching the store right now, so I can't look that up. "
-    "Please try again in a few minutes."
-)
 
 
 def _execute_api_calls(intent, api_calls, _resolve_variant):
@@ -1801,7 +1779,7 @@ def _build_final_response(
         bot_message      = (
             "Here's our catalog — browse by category or tag:"
             if any(c.get("type") == "tag" for c in categories)
-            else "Here are our top categories to help you get started!"
+            else reply_text("general.top_categories")
         )
         suggestions_list = ["Cancel"]
     else:
@@ -1856,7 +1834,7 @@ def _build_final_response(
         next_flow_state = FlowState.AWAITING_CART_CONFIRMATION.value
         product_name = products[0].get("name", "this product")
         bot_message = (
-            f"{bot_message}\n\nWould you like to add **{product_name}** to your cart?"
+            reply_text("cart.add_question", reply=bot_message, product=product_name)
         )
         suggestions_list = ["Yes, add it", "No thanks"]
 
@@ -1994,7 +1972,7 @@ def handle_order_confirmed():
     data           = request.get_json() or {}
     session_id_str = data.get("session_id")
     order_id       = data.get("order_id")
-    msg_text       = f"✅ Order #{order_id} placed."
+    msg_text       = reply_text("order.placed", order_number=order_id)
 
     if session_id_str:
         try:
@@ -2049,7 +2027,7 @@ def handle_shopify_order_status():
         # don't hand back a bot_message a second time.
         return jsonify({"confirmed": True, "bot_message": None}), 200
 
-    msg_text = f"✅ Order #{row.order_number or row.order_id} placed."
+    msg_text = reply_text("order.placed", order_number=row.order_number or row.order_id)
 
     try:
         conv = Conversation.query.get(uuid.UUID(session_id_str))
@@ -2082,12 +2060,12 @@ def handle_cart_result():
     quantity       = int(data.get("quantity") or 1)
 
     if success:
-        msg_text    = f"✅ Added **{product_name}** ×{quantity} to your cart."
+        msg_text    = reply_text("cart.added", product=product_name, quantity=quantity)
         out_actions = [build_open_cart_panel()]
         suggestions = ["Proceed to checkout", "Continue shopping", "View cart"]
         intent      = Intent.ADD_TO_CART.value
     else:
-        msg_text    = f"⚠️ Couldn't add **{product_name}** to your cart. Please try again."
+        msg_text    = reply_text("cart.add_failed", product=product_name)
         out_actions = []
         suggestions = ["View cart", "Browse products"]
         intent      = "error"
@@ -2153,8 +2131,7 @@ def chat():
         return jsonify({
             "success":     False,
             "bot_message": (
-                "This store's chat assistant isn't configured correctly. "
-                "Please let the store owner know — no action was taken."
+                reply_text("general.misconfigured")
             ),
             "intent": "error", "products": [],
             "suggestions": [],
@@ -2254,7 +2231,7 @@ def chat():
     if not message:
         return jsonify({
             "success":     False,
-            "bot_message": "Please type a message! Try asking about our products, categories, or your orders.",
+            "bot_message": reply_text("general.empty_message"),
             "intent": "error", "products": [],
             "suggestions": ["Browse Products", "What categories do you have?"],
             "session_id": str(conversation.id), "metadata": {"error": "Empty message"},
@@ -2276,7 +2253,7 @@ def chat():
         db.session.commit()
         return jsonify({
             "success": True,
-            "bot_message": "What would you like to search for?",
+            "bot_message": reply_text("search.ask"),
             "intent": "new_search",
             "products": [],
             "suggestions": [],
@@ -2393,7 +2370,7 @@ def chat():
             )
             return jsonify({
                 "success": True,
-                "bot_message": "No problem — I've cleared that. What would you like to look for?",
+                "bot_message": reply_text("flow.filters_cleared"),
                 "intent": "new_search",
                 "products": [],
                 "suggestions": ["Browse Products", "View my orders"],
@@ -2431,7 +2408,7 @@ def chat():
                 db.session.commit()
                 return jsonify({
                     "success": True,
-                    "bot_message": "No problem — what would you like to search for?",
+                    "bot_message": reply_text("flow.search_again"),
                     "intent": "new_search",
                     "products": [],
                     "suggestions": ["Browse Products", "View my orders"],
@@ -3017,7 +2994,7 @@ def chat():
                 flag_modified(conversation, "context_data")
                 return _ft((jsonify({
                     "success": True,
-                    "bot_message": "I don't have a search to continue loading — what would you like to look for?",
+                    "bot_message": reply_text("search.nothing_to_continue"),
                     "intent": "guided_flow",
                     "products": [],
                     "suggestions": ["New Search"],
@@ -3407,7 +3384,7 @@ def chat():
                 elapsed = round((time.time() - start_time) * 1000)
                 return _ft((jsonify({
                     "success":     True,
-                    "bot_message": _STORE_UNREACHABLE_MESSAGE,
+                    "bot_message": reply_text("general.store_unreachable"),
                     "intent":      intent.value,
                     "products":    [],
                     "suggestions": [],
@@ -3458,7 +3435,7 @@ def chat():
             elapsed = round((time.time() - start_time) * 1000)
             return _ft((jsonify({
                 "success": True,
-                "bot_message": "What would you like to order? You can tell me a product name.",
+                "bot_message": reply_text("order.ask_product"),
                 "intent": "guided_flow",
                 "products": [],
                 "suggestions": ["Browse Products", "Browse categories"],
@@ -3593,10 +3570,9 @@ def chat():
                 return _ft(jsonify({
                     "success": True,
                     "bot_message": (
-                        f"No products found for {_filters_labeled}.\n\n"
-                        "Tap **New Search** to start over, or try a different filter."
+                        reply_text("search.no_match_filters_labeled", filters=_filters_labeled)
                         if _filters_labeled else
-                        "No products match those filters.\n\nTap **New Search** to start over."
+                        reply_text("search.no_match_filters")
                     ),
                     "intent": intent.value,
                     "products": [],
@@ -3632,7 +3608,7 @@ def chat():
         error_msg = Message(
             conversation_id=conversation.id,
             role="bot",
-            content="I encountered a system issue while processing that. Can you try again?",
+            content=reply_text("general.system_issue"),
             intent="error",
         )
         db.session.add(error_msg)

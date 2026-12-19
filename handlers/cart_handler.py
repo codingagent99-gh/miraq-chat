@@ -17,6 +17,7 @@ from conversation_flow import FlowState
 from handlers.chat_utils import default_pagination
 from core.actions import build_open_cart_panel
 from ecommerce.cart_actions import build_cart_add_action
+from reply_texts import reply_text
 
 logger = logging.getLogger("miraq_chat")
 
@@ -52,7 +53,7 @@ def handle_cart_intent(intent, entities, user_context, conversation, page, start
     # ── VIEW_CART ─────────────────────────────────────────────────────────────
     if intent == Intent.VIEW_CART:
         return _resp(
-            bot_message = "Here's your cart! 🛒",
+            bot_message = reply_text("cart.show"),
             suggestions = ["Checkout", "Browse products", "Clear cart"],
             actions     = [build_open_cart_panel()],
         )
@@ -102,7 +103,7 @@ def handle_cart_intent(intent, entities, user_context, conversation, page, start
             return None
 
         return _resp(
-            bot_message = f"Adding **{name}** to your cart... 🛒",
+            bot_message = reply_text("cart.adding", product=name),
             suggestions = ["Browse products", "Go to cart", "Checkout"],
             metadata    = {
                 "product_id":   product_id,
@@ -123,13 +124,13 @@ def handle_cart_intent(intent, entities, user_context, conversation, page, start
                 "handle_cart_intent: REMOVE_FROM_CART with no pending_cart_item_key"
             )
             return _resp(
-                bot_message = "Which item would you like to remove? Tap it in your cart.",
+                bot_message = reply_text("cart.which_remove"),
                 suggestions = ["View cart"],
                 actions     = [build_open_cart_panel()],
             )
 
         return _resp(
-            bot_message = "Removing that item from your cart...",
+            bot_message = reply_text("cart.removing"),
             suggestions = ["View cart", "Browse products"],
             metadata    = {"item_key": item_key},
         )
@@ -145,13 +146,13 @@ def handle_cart_intent(intent, entities, user_context, conversation, page, start
                 item_key, qty,
             )
             return _resp(
-                bot_message = "Which item's quantity would you like to update? Tap it in your cart.",
+                bot_message = reply_text("cart.which_update"),
                 suggestions = ["View cart"],
                 actions     = [build_open_cart_panel()],
             )
 
         return _resp(
-            bot_message = f"Updating quantity to {qty}...",
+            bot_message = reply_text("cart.updating", quantity=qty),
             suggestions = ["View cart", "Browse products", "Checkout"],
             metadata    = {
                 "item_key": item_key,
@@ -162,7 +163,7 @@ def handle_cart_intent(intent, entities, user_context, conversation, page, start
     # ── CHECKOUT ──────────────────────────────────────────────────────────────
     if intent == Intent.CHECKOUT:
         return _resp(
-            bot_message = "Taking you to checkout! 🧾",
+            bot_message = reply_text("cart.to_checkout"),
             suggestions = ["Browse products"],
             actions     = [build_open_cart_panel()],
         )

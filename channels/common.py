@@ -26,6 +26,7 @@ from typing import List, Optional, Tuple
 
 from app_config import get_currency_symbol
 from channels import cart as cart_mod
+from reply_texts import reply_text
 
 SUPPORTED_CHANNELS = frozenset({"whatsapp", "instagram"})
 
@@ -155,12 +156,6 @@ _TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 _BR_RE        = re.compile(r"<br\s*/?>", re.I)
 _TAG_RE       = re.compile(r"</?[a-zA-Z][^>]*>")
 _BULLET_RE    = re.compile(r"^(\s*)[-*]\s+", re.M)
-
-# The order-list headers say "Tap any/one to see ..." (response_generator.
-# _format_order_history_message, order_handler's lookup list): words for the
-# widget's tappable cards. A channel lists the orders as text and gives each
-# one a reply option instead, so the words point at those options.
-_ORDER_TAP_RE = re.compile(r"\bTap (?:any|one) to see\b", re.I)
 
 
 def _link_repl(m: "re.Match") -> str:
@@ -323,7 +318,7 @@ def _catalog_text(categories: list) -> str:
     if not blocks:
         return ""
     text = blocks[0][1] if len(blocks) == 1 else "\n\n".join(f"{h}\n{body}" for h, body in blocks)
-    return text + "\n\nPick one below, or send a name from the list."
+    return text + ('\n\n' + reply_text("channel.catalog_pick"))
 
 
 def _order_number(o: dict) -> str:
@@ -496,11 +491,9 @@ def build_turn(data: dict, max_products: int, store_url: str = "",
     if reorder_url:
         links.append(LinkButton(label="Review and pay at checkout", url=reorder_url,
                                 short_label="Checkout"))
-        bot_message = "\n".join(cart_mod.CHECKOUT_TEXT if reorder_url in l else l
+        bot_message = "\n".join(reply_text("cart.checkout_channel") if reorder_url in l else l
                                 for l in bot_message.split("\n"))
 
-    if data.get("orders"):
-        bot_message = _ORDER_TAP_RE.sub("Pick one below to see", bot_message)
     action_types = {(a or {}).get("type") for a in data.get("actions") or []}
 
     if store_url and cart is not None:
@@ -514,22 +507,23 @@ def build_turn(data: dict, max_products: int, store_url: str = "",
                 label, short = (("Review and pay at checkout", "Checkout") if checkout
                                 else ("Open your cart", "View cart"))
                 links.append(LinkButton(label=label, url=url, short_label=short))
-                bot_message = (cart_mod.CHECKOUT_TEXT if checkout else
+                bot_message = (reply_text("cart.checkout_channel") if checkout else
                                "Your cart:\n" + cart_mod.cart_summary(cart.lines) +
-                               "\n\nTap below to open it.")
+                               ('\n\n' + reply_text("channel.open_link")))
             elif cart.lines:
-                bot_message = cart_mod.CART_TOO_LONG_TEXT
+                bot_message = reply_text("cart.too_long_channel")
             else:
-                bot_message = cart_mod.EMPTY_CART_TEXT
+                bot_message = reply_text("cart.empty_channel")
             # "Clear cart" edits a browser cart this chat does not have.
             suggestion_texts = [s for s in suggestion_texts if str(s).strip().lower() != "clear cart"]
         elif action_types & cart_mod.ADD_ACTIONS:
             # The add itself happens when the shopper opens the cart link.
             bot_message = cart_mod.added_text(data.get("actions")) or bot_message
             if cart.rejected:
-                bot_message += "\n" + cart_mod.CART_FULL_TEXT.format(
+                bot_message += "\n" + reply_text(
+                    "cart.full_channel",
                     max=cart_mod.WOO_MAX_LINES if platform == "woocommerce" else cart_mod.MAX_LINES,
-                    names=", ".join(cart.rejected))
+                    items=", ".join(cart.rejected))
 
     text = "\n\n".join(x for x in [bot_message] + extra_text if x)
     # A link that is also sent as a button would show twice; keep the button.

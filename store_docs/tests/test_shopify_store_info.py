@@ -1,5 +1,5 @@
 """
-Tests for Store Info on custom-distribution Shopify apps
+Tests for Store Info on Shopify (public app and custom-distribution apps)
 (store_docs/shopify_fetch.py and the /shopify/admin/store-info + documents
 routes). Shopify's GraphQL API is faked; SQLite stands in for the store's
 Postgres database.
@@ -229,17 +229,13 @@ def test_permission_not_approved_keeps_documents(shopify, tenant):
 
 # ── daily sweep ──────────────────────────────────────────────────────────────
 
-def test_sweep_includes_custom_app_stores_only(shopify, tenant, monkeypatch):
+def test_sweep_includes_public_app_stores(shopify, tenant, monkeypatch):
     import shopify_apps
-    custom = {"value": True}
     monkeypatch.setattr(shopify_apps, "app_for_shop",
-                        lambda shop: type("A", (), {"custom": custom["value"]})())
+                        lambda shop: type("A", (), {"custom": False})())     # public app
     assert fetch_mod.is_store_docs_stale(tenant) is True
     assert fetch_mod.fetch_and_store_store_docs(tenant, reason="sweep") is True
     assert {d["kind"] for d in storage.load_documents(tenant)} == {"shipping", "returns"}
-    custom["value"] = False                                           # public app: not offered
-    assert fetch_mod.is_store_docs_stale(tenant) is False
-    assert fetch_mod.fetch_and_store_store_docs(tenant) is False
 
 
 # ── admin routes ─────────────────────────────────────────────────────────────
@@ -309,13 +305,9 @@ def test_route_documents_refusal_message(admin):
     assert r.status_code == 400 and "Only Word documents" in r.get_json()["error"]
 
 
-def test_public_app_gets_no_store_info(monkeypatch):
+def test_public_app_gets_store_info(monkeypatch):
     import routes.shopify_admin as sa
+    from routes.shopify_oauth import PUBLIC_APP_SCOPES
     monkeypatch.setattr(sa, "app_for_shop", lambda shop: type("A", (), {"custom": False})())
-    monkeypatch.setattr(sa, "_session", lambda: ("tiles.myshopify.com", object(), "token"))
-    app = Flask(__name__)
-    app.register_blueprint(sa.shopify_admin_bp)
-    c = app.test_client()
-    assert c.get("/shopify/admin/store-info").status_code == 404
-    assert c.get("/shopify/admin/documents").status_code == 404
-    assert sa._store_docs_offered("tiles.myshopify.com") is False
+    assert sa._store_docs_offered("tiles.myshopify.com") is True
+    assert {"read_legal_policies", "read_online_store_pages"} <= set(PUBLIC_APP_SCOPES.split(","))

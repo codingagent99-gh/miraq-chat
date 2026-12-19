@@ -5,6 +5,7 @@ from flask import request, jsonify, g
 from datetime import date, datetime, timedelta, timezone
 from models.chat_usage import ChatUsage
 from store_registry import get_tenant_features
+from reply_texts import reply_text
 
 DAILY_FREE_LIMIT = 50
 
@@ -70,7 +71,7 @@ def enforce_daily_limit(f):
                 "success": False,
                 "error": {
                     "code":     "DAILY_LIMIT_REACHED",
-                    "message":  f"This store has used all {DAILY_FREE_LIMIT} free questions for today.",
+                    "message":  reply_text("limits.daily_limit", limit=DAILY_FREE_LIMIT),
                     "limit":    DAILY_FREE_LIMIT,
                     "used":     new_count,
                     "reset_at": reset_at.isoformat(),

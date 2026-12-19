@@ -13,6 +13,7 @@ from conversation_flow import FlowState
 from chat_logger import get_logger
 from handlers.chat_utils import default_pagination
 from handlers.bulk.common import _BULK_STATE_KEYS
+from reply_texts import reply_text
 
 logger = get_logger("miraq_chat")
 
@@ -142,31 +143,27 @@ def _build_bulk_cart_response(lines_as_dicts, conversation, user_context, page, 
 
     if actions:
         actions.append(build_open_cart_panel())
-        bot_message = f"Added {len(added_labels)} item(s) to your cart 🛒\r\n\r\n"
+        bot_message = (reply_text("bulk.added", count=len(added_labels)) + '\r\n\r\n')
         bot_message += "\r\n".join(f"- {label}" for label in added_labels)
         suggestions = ["View cart", "Checkout", "Browse products"]
     else:
         # Nothing could be added. Say why (below) and end the flow rather
         # than leaving the shopper inside it.
         logger.warning("bulk_order | self-order produced no addable cart lines")
-        bot_message = "I couldn't add anything to your cart."
+        bot_message = reply_text("bulk.nothing_added")
         suggestions = ["Browse products", "Start a bulk order"]
     if failed_labels:
         bot_message += (
-            f"\r\n\r\nI couldn't add {', '.join(failed_labels)} — "
-            "the options weren't specific enough. Search for it and pick the "
-            "variant you want."
+            ('\r\n\r\n' + reply_text("bulk.not_specific", items=', '.join(failed_labels)))
         )
     if stale_labels:
         # Deliberately a separate sentence from failed_labels: "be more
         # specific" is useless advice when the product is simply gone.
         bot_message += (
-            f"\r\n\r\n{', '.join(stale_labels)} is no longer available in the "
-            "catalogue, so I left it out. Search for it and I'll show you "
-            "what's in stock."
+            ('\r\n\r\n' + reply_text("bulk.no_longer_available", items=', '.join(stale_labels)))
         )
     if unresolved_count:
-        bot_message += f"\r\n\r\n{unresolved_count} line(s) I couldn't match to a product were skipped."
+        bot_message += ('\r\n\r\n' + reply_text("bulk.unmatched", count=unresolved_count))
 
     logger.info(
         f"bulk_order | customer self-order → cart | added={len(added_labels)} | "
@@ -220,10 +217,7 @@ def _build_bulk_confirmation_response(lines_as_dicts, conversation, user_context
         return jsonify({
             "success": True,
             "bot_message": (
-                "I couldn't find any products in that message. "
-                "Try the format:\r\n\r\n"
-                "**Example:**\r\n"
-                "*Order 20 Harmony White, 15 Coral Grey*"
+                reply_text("bulk.no_products")
             ),
             "intent": "guided_flow",
             "products": [],

@@ -15,6 +15,7 @@ from api_builder import build_api_calls
 from conversation_flow import FlowState
 from store_registry import get_store_loader as _get_loader
 from handlers.chat_utils import default_pagination, build_pagination
+from reply_texts import reply_text
 
 
 def handle_suggestion_retry(body, message, session_id, customer_id, page, start_time):
@@ -92,7 +93,7 @@ def handle_suggestion_retry(body, message, session_id, customer_id, page, start_
     bot_message = (
         f"Here are results for **{sr_label}**:"
         if formatted
-        else f"No products found for **{sr_label}** either. Try a different filter."
+        else reply_text("search.suggestion_none", filter=sr_label)
     )
     pagination = build_pagination(page, responses, api_calls)
     elapsed = time.time() - start_time

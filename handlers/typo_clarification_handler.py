@@ -30,6 +30,7 @@ from flask import jsonify
 
 from conversation_flow import FlowState
 from handlers.chat_utils import default_pagination
+from reply_texts import reply_text
 
 _CANCEL_WORDS = {"cancel", "exit", "stop", "nevermind", "never mind", "abort", "start over"}
 
@@ -57,7 +58,7 @@ def build_typo_clarification(ambiguity, corrected_message, user_context, session
     # Single-candidate guards (e.g. the "mos" confirmation) read as a
     # confirmation, not a disambiguation, so they carry their own wording.
     bot_message = ambiguity.get("prompt") or (
-        f"I found multiple matches for '{original}'. Which did you mean?"
+        reply_text("search.typo_which", original=original)
     )
 
     reject_label = f"Search '{original}'"

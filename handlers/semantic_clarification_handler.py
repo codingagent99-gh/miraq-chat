@@ -9,6 +9,7 @@ from flask import jsonify
 from conversation_flow import FlowState
 from handlers.chat_utils import default_pagination
 from handlers.search_refinement import describe_active_filters, describe_active_filters_labeled
+from reply_texts import reply_text
 
 def build_semantic_clarification(
     entities,
@@ -102,7 +103,7 @@ def build_semantic_clarification(
         if _is_attr_collision:
             shared_value = active_group[0]["slug"]
             type_names = " or ".join(f"**{c['suggested_name']}**" for c in active_group)
-            bot_message = f"You mentioned **{shared_value}** — did you mean {type_names}?"
+            bot_message = reply_text("search.did_you_mean_type", word=shared_value, types=type_names)
             for candidate in active_group:
                 suggestion_buttons.append(candidate["suggested_name"])
             if has_strong_filters:
@@ -111,7 +112,7 @@ def build_semantic_clarification(
                 suggestion_buttons.append(skip_label)
         else:
             action_word = "EXCLUDE" if is_negative else "USE"
-            bot_message = f"I found multiple matches for '{user_original_term}'. Which one did you mean to {action_word}?"
+            bot_message = reply_text("search.multiple_matches", word=user_original_term, action=action_word)
             for candidate in active_group:
                 verb = "Exclude" if candidate.get("is_negative") else "Use"
                 suggestion_buttons.append(f"{verb} {candidate['suggested_name']}")
@@ -139,10 +140,10 @@ def build_semantic_clarification(
 
         if len(suggested_names) == 1:
             if is_negative:
-                bot_message = f"I don't have an exact match for '{primary_semantics[0]['user_text']}'. Did you mean to **EXCLUDE** {suggested_names[0]}?"
+                bot_message = reply_text("search.exclude_confirm", word=primary_semantics[0]['user_text'], suggestion=suggested_names[0])
                 suggestion_buttons.append(f"Yes - exclude {suggested_names[0]}")
             else:
-                bot_message = f"I don't have an exact match for '{primary_semantics[0]['user_text']}', but I do have **{suggested_names[0]}**."
+                bot_message = reply_text("search.near_match", word=primary_semantics[0]['user_text'], suggestion=suggested_names[0])
                 suggestion_buttons.append(f"Yes - use {suggested_names[0]}")
             reject_label = f"Search '{primary_semantics[0]['user_text']}'"
             suggestion_buttons.append(reject_label)
@@ -152,7 +153,7 @@ def build_semantic_clarification(
                 suggestion_buttons.append(skip_label)
         else:
             joined_names = " and ".join(suggested_names)
-            bot_message = f"I don't have exact matches, but I found **{joined_names}**."
+            bot_message = reply_text("search.near_matches", products=joined_names)
             suggestion_buttons.append("Yes - use these filters")
             reject_label = "Use my original text"
             suggestion_buttons.append(reject_label)

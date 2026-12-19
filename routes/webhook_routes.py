@@ -71,6 +71,16 @@ POST /webhooks/woocommerce/<license_id>/channel-link
     the shopper to /channel-link/done. Errors carry a message for the shopper.
     Signed with purpose "channel-link".
 
+GET  /webhooks/woocommerce/<license_id>/replies
+POST /webhooks/woocommerce/<license_id>/replies
+    The plugin's Bot replies tab (reply_texts.py): the chat's standard
+    messages with this store's wording, and saving edited ones, body
+    {"replies": {key: text}} with only the messages that changed (empty or
+    null puts one back to its default). If any text breaks the rules nothing
+    is saved and the answer lists them, {"error", "errors": {key: message}}.
+    The plugin keeps no copy. Signed with purposes "replies-list" and
+    "replies-save".
+
 Catalog push (the reference's /catalog-push) is deliberately NOT here — per
 the conversion plan's D2 it is adopted only if a tenant's host WAFs
 backend-initiated WooCommerce calls; the catalog-version probe covers
@@ -467,3 +477,39 @@ def woocommerce_channel_link(license_id):
     sent = notify_signed_in(tenant_row, row, link)
     logger.info(f"ChannelLink: {row.channel} chat linked | tenant={license_id} | message_sent={sent}")
     return jsonify({"success": True, "channel": row.channel}), 200
+
+
+# ── Bot replies (the plugin's Bot replies tab) ───────────────────────────────
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/replies", methods=["GET"])
+def woocommerce_replies(license_id):
+    tenant_row, err = _store_call(license_id, "replies-list", "RepliesList")
+    if err:
+        return err
+    import reply_texts
+    return jsonify(reply_texts.admin_payload(tenant_row.features)), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/replies", methods=["POST"])
+def woocommerce_replies_save(license_id):
+    tenant_row, err = _store_call(license_id, "replies-save", "RepliesSave")
+    if err:
+        return err
+    import reply_texts
+    payload = request.get_json(silent=True)
+    edits = payload.get("replies") if isinstance(payload, dict) else None
+    if not isinstance(edits, dict):
+        return jsonify({"error": "malformed payload"}), 400
+    try:
+        errors = reply_texts.apply_to_tenant(tenant_row, edits)
+        if errors:
+            return jsonify({"error": "Some messages couldn't be saved. Fix the ones marked and save again.",
+                            "errors": errors}), 400
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"RepliesSave: failed | tenant={license_id} | {type(e).__name__}: {e}")
+        return jsonify({"error": "MiraQ couldn't save your messages right now. Try again in a minute."}), 503
+    logger.info(f"RepliesSave: saved | tenant={license_id} changed={sorted(edits)} "
+                f"edited_total={len(reply_texts.overrides_from(tenant_row.features))}")
+    return jsonify(reply_texts.admin_payload(tenant_row.features)), 200

@@ -77,6 +77,7 @@ from identity import CHANNEL_ENVIRON_KEY
 import channel_link
 import miraq_trace
 import woo_client
+from reply_texts import reply_text
 
 logger = get_logger("miraq_chat")
 
@@ -92,25 +93,9 @@ _SESSION_NAMESPACE = uuid.UUID("6f1c2a9e-3b7d-4c55-9a2e-6d0f5b8e41c7")
 # plugin; channel_link.py).
 _ALLOWED_CONTEXT_KEYS = ()
 
-UNLINKED_TEXT = (
-    "You're signed out of this chat. I can still help you find products; "
-    "to see your orders again, just ask and I'll send a sign-in link."
-)
-NOT_LINKED_TEXT = "You're not signed in on this chat, so there's nothing to sign out of."
-# WooCommerce: the store stopped accepting this chat's sign-in (the account
-# was removed, or the store's MiraQ plugin was set up again).
-SIGN_IN_ENDED_TEXT = (
-    "Your sign-in on this chat has ended, so I couldn't load your account. "
-    "Ask again, for example “show my orders”, and I'll send a new sign-in link."
-)
 
 # Statuses the inner /chat turn knows how to answer (see store_registry).
 _SERVABLE_STATUSES = frozenset({"active", "warming", "provision_failed"})
-
-LIMIT_REACHED_TEXT = (
-    "Sorry, we can't answer more questions right now. Please try again tomorrow."
-)
-ERROR_TEXT = "Oops! Something went wrong. Please try again in a moment."
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -284,8 +269,7 @@ def _support_url(tenant) -> str:
 def _in_chat_handoff(data: dict, channel: str, connection, tenant) -> dict:
     handle = _account_handle(connection)
     url = _support_url(tenant)
-    text = (f"Got it, transferring you to our human support team{f' for {handle}' if handle else ''}. "
-            f"A human agent will reply to you here in this same {_IN_CHAT_HANDOFF_CHANNELS[channel]} chat shortly.")
+    text = reply_text("support.transfer_channel", for_handle=f' for {handle}' if handle else '', channel=_IN_CHAT_HANDOFF_CHANNELS[channel])
     if url:
         text += f" For additional support details, you can also visit: {url}"
     return {
@@ -449,7 +433,7 @@ def _channel_chat():
             conv.flow_state = "idle"
             db.session.commit()
         _bind_resident_loader(tenant)
-        text = UNLINKED_TEXT if was_linked else NOT_LINKED_TEXT
+        text = reply_text("signin.signed_out_channel") if was_linked else reply_text("signin.not_signed_in_channel")
         messages = RENDERERS[channel](build_turn({"bot_message": text}, max_products=0), user_id)
         logger.info(f"POST /chat/channel | unlink | tenant={tenant.tenant_id} | {channel} | linked={was_linked}")
         return jsonify({"success": True, "channel": channel, "user_id": user_id,
@@ -486,24 +470,23 @@ def _channel_chat():
         link = None
         logger.info(f"POST /chat/channel | store refused the chat sign-in, link removed | "
                     f"tenant={tenant.tenant_id} | {channel}")
-        data = {"success": True, "bot_message": SIGN_IN_ENDED_TEXT, "intent": data.get("intent", "")}
+        data = {"success": True, "bot_message": reply_text("signin.ended_channel"), "intent": data.get("intent", "")}
 
     if channel in _IN_CHAT_HANDOFF_CHANNELS and status < 400 and _is_handoff_request(data):
         data = _in_chat_handoff(data, channel, connection, tenant)
 
     # First message after signing in: confirm who they're signed in as, once.
     if link is not None and link.notice_pending and status < 400:
-        notice = (f"✅ Signed in as {link.email_display or 'your account'}. "
-                  "Not you? Reply Sign out.")
+        notice = reply_text("signin.signed_in_channel", email=link.email_display or 'your account')
         data["bot_message"] = f"{notice}\n\n{data.get('bot_message') or ''}".strip()
         link.notice_pending = False
         db.session.commit()
 
     # ── Non-turn failures from /chat ──
     if status == 429:
-        data = {"bot_message": LIMIT_REACHED_TEXT, "intent": "daily_limit_reached"}
+        data = {"bot_message": reply_text("limits.daily_limit_channel"), "intent": "daily_limit_reached"}
     elif not data.get("bot_message") and status >= 400:
-        data = {"bot_message": ERROR_TEXT, "intent": "error"}
+        data = {"bot_message": reply_text("general.error_channel"), "intent": "error"}
 
     _bind_resident_loader(tenant)
     store_url = _store_url(tenant)

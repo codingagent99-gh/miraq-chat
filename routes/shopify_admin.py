@@ -26,6 +26,9 @@ the store and the app:
     GET  /shopify/admin/conversations/<id>      one chat's transcript
     GET  /shopify/admin/support                 human support (WhatsApp) settings
     POST /shopify/admin/support                 save them (custom apps only for now)
+    GET  /shopify/admin/replies                 the chat's standard messages, with
+                                                this store's wording (reply_texts.py)
+    POST /shopify/admin/replies                 save edited messages
 
 CONVERSATIONS (App Store requirement 5.1.5)
 -------------------------------------------
@@ -1117,3 +1120,60 @@ def admin_support_save():
     logger.info(f"shopify admin: support saved | shop={shop} enabled={clean['enabled']} "
                 f"usable={handoff_settings.from_features(tenant.features).usable}")
     return jsonify(_handoff_payload(tenant)), 200
+
+
+# ── Bot replies ──────────────────────────────────────────────────────────────
+# The chat's standard messages, which a store can reword (reply_texts.py,
+# tenants.features["replies"]). Offered by both apps' backends; only the
+# custom app's page shows it for now.
+
+def _replies_tenant(shop: str):
+    """(tenant, None) for this store, else (None, error response)."""
+    tenant = Tenant.query.filter_by(shopify_domain=shop).first()
+    if tenant is None or tenant.status == "archived":
+        return None, (jsonify({"error": "store not found"}), 404)
+    return tenant, None
+
+
+@shopify_admin_bp.route("/shopify/admin/replies", methods=["GET"])
+def admin_replies():
+    import reply_texts
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _replies_tenant(shop)
+    if err:
+        return err
+    return jsonify(reply_texts.admin_payload(tenant.features)), 200
+
+
+@shopify_admin_bp.route("/shopify/admin/replies", methods=["POST"])
+def admin_replies_save():
+    """Body: {"replies": {key: text}}, only the messages that changed. An
+    empty text (or null) puts a message back to its default. If any text breaks
+    the rules (reply_texts.validate), nothing is saved and the answer lists
+    them: {"error": "...", "errors": {key: message}}."""
+    import reply_texts
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _replies_tenant(shop)
+    if err:
+        return err
+    body = request.get_json(silent=True)
+    edits = body.get("replies") if isinstance(body, dict) else None
+    if not isinstance(edits, dict):
+        return jsonify({"error": "malformed payload"}), 400
+    try:
+        errors = reply_texts.apply_to_tenant(tenant, edits)
+        if errors:
+            return jsonify({"error": "Some messages couldn't be saved. Fix the ones marked and save again.",
+                            "errors": errors}), 400
+        _commit_tenant()
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"shopify admin: replies save failed | shop={shop} | {type(e).__name__}: {e}")
+        return jsonify({"error": "MiraQ couldn't save your messages right now. Try again."}), 503
+    logger.info(f"shopify admin: replies saved | shop={shop} changed={sorted(edits)} "
+                f"edited_total={len(reply_texts.overrides_from(tenant.features))}")
+    return jsonify(reply_texts.admin_payload(tenant.features)), 200

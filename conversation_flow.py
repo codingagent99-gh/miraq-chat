@@ -12,6 +12,7 @@ from enum import Enum
 from dataclasses import dataclass, field
 from typing import Optional, Dict, Any, List
 from app_config import BOT_NAME
+from reply_texts import reply_text
 
 class FlowState(Enum):
     """Possible conversation states."""
@@ -120,7 +121,7 @@ def _is_topic_change(text: str) -> bool:
 def _flow_context_message(state: FlowState) -> dict:
     """Return a state-specific nudge message with cancel instruction."""
     _hints = {
-        FlowState.AWAITING_QUANTITY:                "Please enter a quantity (e.g. **5**)",
+        FlowState.AWAITING_QUANTITY:                reply_text("flow.enter_quantity"),
         FlowState.AWAITING_VARIANT_SELECTION:       "Please select a variant from the options above",
         FlowState.AWAITING_CART_CONFIRMATION:       "Please reply **Yes** to add to cart or **No** to skip",
         FlowState.AWAITING_BULK_PRODUCT:            "Please enter a product name",
@@ -131,8 +132,7 @@ def _flow_context_message(state: FlowState) -> dict:
     hint = _hints.get(state, "Please complete the current step")
     return {
         "bot_message": (
-            f"{hint}.\n\n"
-            "Say **Cancel** to exit and start a new search."
+            reply_text("flow.exit_hint", question=hint)
         ),
         "suggestions": _REPROMPT_SUGGESTIONS.get(state, ["Cancel"]),
         "flow_state": state.value,
@@ -172,12 +172,12 @@ def flow_recap_message(state: FlowState, context: Optional[dict] = None) -> dict
         lines = [
             "Just to recap, I'm still waiting for one answer before we move on:",
             "",
-            f"**Add {item.replace('**', '')} ×{qty} to your cart?**",
+            reply_text("flow.recap_add", item=item.replace('**', ''), quantity=qty),
             "",
             "• Tap **Yes, add it** to add it to your cart",
             "• Tap **No thanks** to skip it",
             "",
-            "Looking for something else? Tap **No thanks** first, then type your search.",
+            reply_text("flow.recap_add_hint"),
         ]
         suggestions = ["Yes, add it", "No thanks"]
     else:
@@ -188,16 +188,15 @@ def flow_recap_message(state: FlowState, context: Optional[dict] = None) -> dict
         }
         hint = _flow_context_message(state)["bot_message"].split("\n\n")[0] \
             if state != FlowState.AWAITING_REORDER_ID else \
-            "Please give the order number (e.g. **#12345**), or say **my last order**."
-        lines = ["Just to recap, I'm still waiting for one answer before we move on."]
+            reply_text("flow.recap_order_number")
+        lines = [reply_text("flow.recap_waiting")]
         if state in questions:
-            lines += ["", f"I asked {questions[state]}."]
+            lines += ["", reply_text("flow.recap_asked", question=questions[state])]
         lines += [
             "",
             hint,
             "",
-            "Want to do something else instead? Tap **Cancel** to stop this step, "
-            "then type your new request.",
+            reply_text("flow.recap_cancel_hint"),
         ]
         suggestions = list(_REPROMPT_SUGGESTIONS.get(state, []))
         if state == FlowState.AWAITING_REORDER_ID:
@@ -253,11 +252,7 @@ def get_disambiguation_message() -> dict:
     """
     return {
         "bot_message": (
-            "I'm sorry, I couldn't understand that. Can we start again? 🤔\n\n"
-            "What would you like help with?\n"
-            "• **Product** - Search or get info about a product\n"
-            "• **Category** - Browse a product category\n"
-            "• **Order** - Place a new order or check an existing one"
+            reply_text("general.not_understood")
         ),
         "suggestions": [
             "I want information about a product",
@@ -349,7 +344,7 @@ def handle_flow_state(
         exit_phrases = sorted(EXIT_PHRASES)
         if text in exit_phrases or any(text.startswith(p + " ") for p in exit_phrases):
             return {
-                "bot_message": "No problem! I've cancelled that. Is there anything else I can help with? 😊",
+                "bot_message": reply_text("flow.cancelled"),
                 "suggestions": ["Browse Products", "Browse categories"],
                 "flow_state": FlowState.AWAITING_ANYTHING_ELSE.value,
                 "pass_through": False,
@@ -386,8 +381,7 @@ def handle_flow_state(
         if re.search(r'\b(product|information|search|find)\b', text):
             return {
                 "bot_message": (
-                    "Sure! What product or category are you looking for? "
-                    "You can tell me a product name, category, or describe what you need."
+                    reply_text("flow.ask_product")
                 ),
                 "suggestions": [
                     "Browse Products",
@@ -399,7 +393,7 @@ def handle_flow_state(
             }
         elif re.search(r'\b(category|categories|browse)\b', text):
             return {
-                "bot_message": "Let me show you our categories!",
+                "bot_message": reply_text("flow.show_categories"),
                 "flow_state": FlowState.IDLE.value,
                 "pass_through": True,
                 "override_message": "show me all categories",
@@ -407,9 +401,7 @@ def handle_flow_state(
         elif re.search(r'\b(order|place|buy|purchase)\b', text):
             return {
                 "bot_message": (
-                    "I can help you place an order! 🛒\n\n"
-                    "Which product would you like to order? "
-                    "You can tell me the product name and quantity."
+                    reply_text("flow.ask_order_product")
                 ),
                 "suggestions": [
                     "I want to place an order. ",
@@ -428,7 +420,7 @@ def handle_flow_state(
     if state == FlowState.AWAITING_REORDER_ID:
         if any(kw in text for kw in ["cancel", "stop", "nevermind", "never mind", "quit", "exit"]):
             return {
-                "bot_message": "No problem! Let me know if you need anything else.",
+                "bot_message": reply_text("flow.no_thanks"),
                 "suggestions": ["Browse Products", "View my orders"],
                 "flow_state": FlowState.AWAITING_ANYTHING_ELSE.value,
                 "pass_through": False,
@@ -456,7 +448,7 @@ def handle_flow_state(
 
         # They typed something unrelated
         return {
-            "bot_message": "I didn't catch an order number. Please provide the order number (e.g., #12345), or say 'my last order' to reorder your most recent purchase.",
+            "bot_message": reply_text("flow.no_order_number"),
             "suggestions": ["My last order", "Cancel"],
             "flow_state": FlowState.AWAITING_REORDER_ID.value,
             "pass_through": False,
@@ -483,7 +475,7 @@ def handle_flow_state(
     if state == FlowState.AWAITING_ANYTHING_ELSE:
         if any(kw in text for kw in ["no", "nothing", "bye", "that's all", "done", "nope"]):
             return {
-                "bot_message": f"Thank you for chatting with {BOT_NAME}! 👋 Have a great day! I'll close this chat now. Bye!",
+                "bot_message": reply_text("general.goodbye", bot_name=BOT_NAME),
                 "suggestions": [],
                 "flow_state": FlowState.CLOSING.value,
                 "pass_through": False,
@@ -501,7 +493,7 @@ def handle_flow_state(
             "exit", "quit", "back", "done", "go back",
         ]):
             return {
-                "bot_message": "No problem! Order cancelled. Is there anything else I can help with?",
+                "bot_message": reply_text("flow.order_cancelled"),
                 "suggestions": ["Browse Products", "Browse categories"],
                 "flow_state": FlowState.AWAITING_ANYTHING_ELSE.value,
                 "pass_through": False,

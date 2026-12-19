@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from sqlalchemy.orm.attributes import flag_modified
 from store_registry import get_store_loader
 from ecommerce import endpoints
+from reply_texts import reply_text
 
 logger = get_logger("miraq_chat")
 
@@ -382,7 +383,7 @@ def handle_variant_selection(
             elapsed = time.time() - start_time
             return jsonify({
                 "success": True,
-                "bot_message": f"I'm sorry, but that specific variant is currently out of stock! 😔\n\nWould you like to choose a different finish or size?",
+                "bot_message": reply_text("options.variant_out_of_stock_choose"),
                 "intent": "guided_flow",
                 "products": [],
                 "suggestions": ["Show me other options", "Cancel"],
@@ -417,9 +418,7 @@ def handle_variant_selection(
                 return jsonify({
                     "success": True,
                     "bot_message": (
-                        f"Here's **{_pending_name}**.\n\n"
-                        # f"{_price_line}\n\n"
-                        f"Would you like to add it to your cart?"
+                        reply_text("options.add_this", product=_pending_name)
                     ),
                     "intent": "guided_flow",
                     "products": [],
@@ -440,11 +439,7 @@ def handle_variant_selection(
             return jsonify({
                 "success": True,
                 "bot_message": (
-                    f"Great choice! Here's what you selected:\n\n"
-                    f"**Product:** {_var_product_name}\n"
-                    f"**Variant:** {_variant_label}\n\n"
-                    # f"{_price_line}\n\n"
-                    f"How many would you like to order? Type any number of quantities you need in the chat. 🛒"
+                    reply_text("options.selected_how_many", product=_var_product_name, variant=_variant_label)
                 ),
                 "intent": "guided_flow",
                 "products": [],
@@ -464,7 +459,7 @@ def handle_variant_selection(
 
         quantity = _var_quantity or 1
         variant_suffix = f" ({_variant_label})" if _variant_label else ""
-        cart_msg = f"Got it — add **{_var_product_name}**{variant_suffix} ×{quantity} to your cart?"
+        cart_msg = reply_text("cart.confirm_add", product=_var_product_name, variant=variant_suffix, quantity=quantity)
         elapsed = time.time() - start_time
         return jsonify({
             "success": True,
@@ -523,10 +518,10 @@ def handle_variant_selection(
         }
 
         if ambiguous:
-            lines = [f"Great, I found **{_var_product_name}** in your selected options! I just need a bit more info:\n"]
+            lines = [(reply_text("options.need_more", product=_var_product_name) + '\n')]
             for attr_name, options in ambiguous.items():
                 lines.append(f"• **{attr_name}:** {', '.join(options)}")
-            lines.append("\nWhich combination would you like?")
+            lines.append(('\n' + reply_text("options.which_combination")))
             prompt_msg = "\n".join(lines)
         else:
             variation_labels = [
@@ -805,16 +800,6 @@ def _variation_images_for_resolved(variations: list, resolved: dict, store_loade
     return []
 
 
-# WooCommerce's own wording, so the chat says what the product page says.
-_UNAVAILABLE_TEXT = (
-    "Sorry, this product is unavailable. Please choose a different combination "
-    "or a different product."
-)
-_NO_MATCH_TEXT = (
-    "Sorry, no products matched your selection. Please choose a different "
-    "combination or a different product."
-)
-
 
 def _variation_buyable(variation) -> bool:
     """Has a price and isn't out of stock (backorders count as buyable)."""
@@ -868,7 +853,7 @@ def _variation_unavailable_response(parent_formatted, conversation, page, start_
     elapsed = round((time.time() - start_time) * 1000)
     return jsonify({
         "success": True,
-        "bot_message": _UNAVAILABLE_TEXT,
+        "bot_message": reply_text("options.unavailable"),
         "intent": "product_variations",
         "products": [parent_formatted],
         "actions": [],
@@ -960,7 +945,7 @@ def _no_variation_combination_response(
     # Same wording as the product page: an "Any" variant that fits but can't
     # be bought makes it "unavailable"; otherwise no variant has the combination.
     _wild = _wildcard_covering_variation(variations_raw, entities)
-    lines = [_UNAVAILABLE_TEXT if _wild is not None and not _variation_buyable(_wild) else _NO_MATCH_TEXT]
+    lines = [reply_text("options.unavailable") if _wild is not None and not _variation_buyable(_wild) else reply_text("options.no_match_selection")]
     if have_bits:
         lines.append("")
         lines.append(f"Available: {' · '.join(have_bits)}")
@@ -1104,9 +1089,7 @@ def handle_variation_product(
         if product_cats and requested_cat not in product_cats:
             actual_cats = ", ".join(parent_formatted.get("categories", []))
             category_mismatch_msg = (
-                f"**{parent_formatted['name']}** is not available in the "
-                f"**{entities.category_name}** category — it's part of "
-                f"**{actual_cats}**."
+                reply_text("options.wrong_category", product=parent_formatted['name'], category=entities.category_name, categories=actual_cats)
             )
             entities.category_name = actual_cats
 
@@ -1313,8 +1296,7 @@ def handle_variation_product(
     if intent == Intent.PRODUCT_VARIATIONS and not variations_raw:
         if parent_product_raw.get("type", "simple") != "variable":
             bot_message = (
-                f"**{parent_formatted['name']}** is a single standard product "
-                f"and doesn't come in multiple variations. Here's the item:"
+                reply_text("options.single_product", product=parent_formatted['name'])
             )
 
     next_flow_state = FlowState.IDLE.value
@@ -1475,8 +1457,7 @@ def handle_variation_product(
             flag_modified(conversation, "context_data")
 
             bot_message = (
-                f"Here's **{pending_name}**.\n\n"
-                f"Would you like to add it to your cart?"
+                reply_text("options.add_this", product=pending_name)
             )
             suggestions = ["Yes, add it", "No thanks"]
             next_flow_state = FlowState.AWAITING_CART_CONFIRMATION.value
@@ -1596,8 +1577,7 @@ def handle_quantity_and_variant_check(
             return jsonify({
                 "success": True,
                 "bot_message": (
-                    f"I couldn't find **{_requested_name}** in our catalog. "
-                    "Could you double-check the product name?"
+                    reply_text("options.name_not_found", product=_requested_name)
                 ),
                 "intent": intent.value,
                 "products": [],
@@ -1621,7 +1601,7 @@ def handle_quantity_and_variant_check(
         elapsed = time.time() - start_time
         return jsonify({
             "success": True,
-            "bot_message": f"I'm so sorry, but **{product['name']}** is currently out of stock!",
+            "bot_message": reply_text("options.product_out_of_stock", product=product['name']),
             "intent": intent.value,
             "products": products_formatted[:1],
             "suggestions": ["Show similar products", "Browse categories"],
@@ -1691,7 +1671,7 @@ def handle_quantity_and_variant_check(
                     elapsed = time.time() - start_time
                     return jsonify({
                         "success": True,
-                        "bot_message": f"I'm sorry, but that specific variant is currently out of stock! 😔",
+                        "bot_message": reply_text("options.variant_out_of_stock"),
                         "intent": intent.value,
                         "products": products_formatted[:1],
                         "suggestions": ["Show similar products", "Browse categories"],
@@ -1712,11 +1692,7 @@ def handle_quantity_and_variant_check(
                 return jsonify({
                     "success": True,
                     "bot_message": (
-                        f"Great choice! Here's what you selected:\n\n"
-                        f"**Product:** {product['name']}\n"
-                        f"**Variant:** {_var_label}\n\n"
-                        # f"{_price_line}\n\n"
-                        f"How many would you like to order? How many do you need? Type any number of quantities you need in the chat. 🛒"
+                        reply_text("options.selected_how_many_alt", product=product['name'], variant=_var_label)
                     ),
                     "intent": intent.value,
                     "products": products_formatted[:1],
@@ -1781,8 +1757,7 @@ def handle_quantity_and_variant_check(
                     return jsonify({
                         "success": True,
                         "bot_message": (
-                            f"Sure, I can order **{product['name']}**{_sc_suffix} for you! "
-                            f"How many do you need? Type any number of quantities you need in the chat. 🛒"
+                            reply_text("options.how_many_variant", product=product['name'], variant=_sc_suffix)
                         ),
                         "intent": intent.value,
                         "products": products_formatted[:1],
@@ -1827,7 +1802,7 @@ def handle_quantity_and_variant_check(
                 if _exact_var.get("stock_status") == "outofstock" or _exact_var.get("in_stock") is False:
                     return jsonify({
                         "success": True,
-                        "bot_message": "I'm sorry, but that specific variant is currently out of stock! 😔",
+                        "bot_message": reply_text("options.variant_out_of_stock"),
                         "intent": intent.value,
                         "products": products_formatted[:1],
                         "suggestions": ["Show similar products", "Browse categories"],
@@ -1848,10 +1823,7 @@ def handle_quantity_and_variant_check(
                 return jsonify({
                     "success": True,
                     "bot_message": (
-                        f"Great choice! Here's what you selected:\n\n"
-                        f"**Product:** {product['name']}\n"
-                        f"**Variant:** {_var_label}\n\n"
-                        f"How many would you like to order? Type any number of quantities you need in the chat. 🛒"
+                        reply_text("options.selected_how_many", product=product['name'], variant=_var_label)
                     ),
                     "intent": intent.value,
                     "products": products_formatted[:1],
@@ -1893,7 +1865,7 @@ def handle_quantity_and_variant_check(
         elapsed = time.time() - start_time
         return jsonify({
             "success": True,
-            "bot_message": f"Sure, I can order **{product['name']}** for you! How many do you need? Type any number of quantities you need in the chat. 🛒",
+            "bot_message": reply_text("options.how_many", product=product['name']),
             "intent": intent.value,
             "products": products_formatted[:1],
             "suggestions": ["Cancel"],
@@ -1916,7 +1888,7 @@ def handle_quantity_and_variant_check(
                 elapsed = time.time() - start_time
                 return jsonify({
                     "success": True,
-                    "bot_message": "I'm sorry, but that specific variant is currently out of stock! 😔",
+                    "bot_message": reply_text("options.variant_out_of_stock"),
                     "intent": intent.value,
                     "products": products_formatted[:1],
                     "suggestions": ["Show similar products", "Browse categories"],
@@ -1935,7 +1907,7 @@ def handle_quantity_and_variant_check(
             return jsonify({
                 "success": True,
                 "bot_message": (
-                    f"Got it — add **{product['name']}**{_variant_suffix} ×{entities.quantity} to your cart?"
+                    reply_text("cart.confirm_add", product=product['name'], variant=_variant_suffix, quantity=entities.quantity)
                 ),
                 "intent": intent.value,
                 "products": products_formatted[:1],
@@ -1985,7 +1957,7 @@ def handle_quantity_and_variant_check(
             if _exact_var.get("stock_status") == "outofstock" or _exact_var.get("in_stock") is False:
                 return jsonify({
                     "success": True,
-                    "bot_message": "I'm sorry, but that specific variant is currently out of stock! 😔",
+                    "bot_message": reply_text("options.variant_out_of_stock"),
                     "intent": intent.value,
                     "products": products_formatted[:1],
                     "suggestions": ["Show similar products", "Browse categories"],
@@ -2015,7 +1987,7 @@ def handle_quantity_and_variant_check(
             return jsonify({
                 "success": True,
                 "bot_message": (
-                    f"Got it — add **{product['name']}**{_variant_suffix} ×{entities.quantity} to your cart?"
+                    reply_text("cart.confirm_add", product=product['name'], variant=_variant_suffix, quantity=entities.quantity)
                 ),
                 "intent": intent.value,
                 "products": products_formatted[:1],

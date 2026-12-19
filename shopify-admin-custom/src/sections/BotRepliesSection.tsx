@@ -1,0 +1,340 @@
+import { memo, useEffect, useMemo, useState } from "react";
+import { ApiError, fetchReplies, saveReplies } from "../api";
+import type { Replies, ReplyMessage } from "../types";
+import SaveBar from "../components/SaveBar";
+import { useLoadingBar } from "../components/loading";
+
+// Bot replies: the chat's standard messages, which the store can reword
+// (reply_texts.py, tenants.features["replies"]). Each box holds the store's
+// current text; one nobody changed holds MiraQ's default. Saved through the
+// admin save bar, sending only the messages that changed. The checks below
+// mirror reply_texts.validate, so a mistake shows before saving; the backend
+// checks again and its messages show under the boxes.
+
+type LoadState =
+  | { kind: "loading" }
+  | { kind: "error"; message: string }
+  | { kind: "ok"; saved: Replies };
+
+const ALL_GROUPS = "";
+
+const errorText = (err: unknown) =>
+  err instanceof ApiError ? err.message : "MiraQ couldn't be reached. Try again.";
+
+/** Text boxes send line breaks as \r\n or \n; compare and save them as \n. */
+const norm = (text: string) => text.replace(/\r\n/g, "\n");
+const sameText = (a: string, b: string) => norm(a).trim() === norm(b).trim();
+
+const BRACKETS = "Check the curly brackets: each placeholder is written as {name}.";
+
+/** The {name} placeholders in a text, or what's wrong with its brackets. */
+function placeholdersIn(text: string): { names: string[] } | { error: string } {
+  const names: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === "{") {
+      if (text[i + 1] === "{") {
+        i += 2;
+        continue;
+      }
+      const end = text.indexOf("}", i + 1);
+      const name = end === -1 ? "" : text.slice(i + 1, end);
+      if (end === -1 || name.includes("{")) return { error: BRACKETS };
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+        return { error: `{${name}} is not a placeholder this message has.` };
+      }
+      if (!names.includes(name)) names.push(name);
+      i = end + 1;
+      continue;
+    }
+    if (c === "}") {
+      if (text[i + 1] === "}") {
+        i += 2;
+        continue;
+      }
+      return { error: BRACKETS };
+    }
+    i += 1;
+  }
+  return { names };
+}
+
+const braces = (names: string[]) => names.map((n) => `{${n}}`).join(", ");
+
+/** What's wrong with an edited text, if anything (an empty box resets the message). */
+function problemWith(message: ReplyMessage, text: string, maxLength: number): string | undefined {
+  const value = norm(text);
+  if (value.trim() === "") return undefined;
+  if (value.length > maxLength) return `Keep it under ${maxLength} characters.`;
+  const found = placeholdersIn(value);
+  if ("error" in found) return found.error;
+  const missing = message.placeholders.filter((p) => !found.names.includes(p));
+  const extra = found.names.filter((p) => !message.placeholders.includes(p));
+  const bits: string[] = [];
+  if (missing.length) bits.push(`Missing ${braces(missing)}.`);
+  if (extra.length) bits.push(`Not available here: ${braces(extra)}.`);
+  return bits.length ? bits.join(" ") : undefined;
+}
+
+const draftsFrom = (saved: Replies) =>
+  Object.fromEntries(saved.messages.map((m) => [m.key, m.text]));
+
+/** Rows for a box: enough for the text, within reason. */
+const rowsFor = (text: string) =>
+  Math.min(8, Math.max(2, norm(text).split("\n").length + Math.floor(text.length / 90)));
+
+interface EditorProps {
+  message: ReplyMessage;
+  value: string;
+  error: string | undefined;
+  whereLabel: string;
+  maxLength: number;
+  busy: boolean;
+  onChange: (key: string, text: string) => void;
+}
+
+const MessageEditor = memo(function MessageEditor({
+  message,
+  value,
+  error,
+  whereLabel,
+  maxLength,
+  busy,
+  onChange,
+}: EditorProps) {
+  const edited = !sameText(value, message.default);
+  return (
+    <s-stack gap="small-200">
+      <s-stack direction="inline" gap="small-200" alignItems="center">
+        <s-text type="strong">{message.label}</s-text>
+        <s-badge>{whereLabel}</s-badge>
+        {edited && <s-badge tone="info">Edited</s-badge>}
+      </s-stack>
+      <s-text-area
+        label={message.label}
+        labelAccessibilityVisibility="exclusive"
+        value={value}
+        rows={rowsFor(value)}
+        maxLength={maxLength}
+        error={error}
+        details={
+          message.placeholders.length
+            ? `Placeholders: ${braces(message.placeholders)}`
+            : undefined
+        }
+        onInput={(event) => onChange(message.key, event.currentTarget.value)}
+      />
+      {edited && (
+        <s-stack direction="inline">
+          <s-button
+            variant="tertiary"
+            disabled={busy}
+            onClick={() => onChange(message.key, message.default)}
+          >
+            Reset to default
+          </s-button>
+        </s-stack>
+      )}
+    </s-stack>
+  );
+});
+
+export default function BotRepliesSection() {
+  const [state, setState] = useState<LoadState>({ kind: "loading" });
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [serverErrors, setServerErrors] = useState<Record<string, string>>({});
+  const [search, setSearch] = useState("");
+  const [group, setGroup] = useState(ALL_GROUPS);
+  const [busy, setBusy] = useState(false);
+  useLoadingBar(state.kind === "loading");
+
+  const show = (saved: Replies) => {
+    setState({ kind: "ok", saved });
+    setDrafts(draftsFrom(saved));
+    setServerErrors({});
+  };
+
+  const load = async () => {
+    setState({ kind: "loading" });
+    try {
+      show(await fetchReplies());
+    } catch (err) {
+      setState({ kind: "error", message: errorText(err) });
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const onChange = useMemo(
+    () => (key: string, text: string) => {
+      setDrafts((d) => ({ ...d, [key]: text }));
+      setServerErrors((e) => {
+        if (!(key in e)) return e;
+        const { [key]: _gone, ...rest } = e;
+        return rest;
+      });
+    },
+    [],
+  );
+
+  const saved = state.kind === "ok" ? state.saved : null;
+
+  // Changed messages, as they'd be sent: "" puts a message back to its default.
+  const changes = useMemo(() => {
+    const out: Record<string, string> = {};
+    if (!saved) return out;
+    for (const m of saved.messages) {
+      const draft = drafts[m.key] ?? m.text;
+      if (sameText(draft, m.text)) continue;
+      out[m.key] = sameText(draft, m.default) ? "" : norm(draft);
+    }
+    return out;
+  }, [saved, drafts]);
+
+  const problems = useMemo(() => {
+    const out: Record<string, string> = {};
+    if (!saved) return out;
+    for (const m of saved.messages) {
+      if (!(m.key in changes)) continue;
+      const problem = problemWith(m, changes[m.key], saved.max_length);
+      if (problem) out[m.key] = problem;
+    }
+    return out;
+  }, [saved, changes]);
+
+  if (state.kind === "loading") {
+    return (
+      <s-section>
+        <s-text color="subdued">Loading the chat's messages…</s-text>
+      </s-section>
+    );
+  }
+
+  if (state.kind === "error" || saved === null) {
+    return (
+      <s-banner tone="critical" heading="Bot replies couldn't load">
+        <s-paragraph>{state.kind === "error" ? state.message : ""}</s-paragraph>
+        <s-button slot="secondary-actions" onClick={() => void load()}>
+          Try again
+        </s-button>
+      </s-banner>
+    );
+  }
+
+  const dirty = Object.keys(changes).length > 0;
+  const canSave = Object.keys(problems).length === 0;
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      show(await saveReplies(changes));
+      shopify.toast.show("Bot replies saved");
+    } catch (err) {
+      if (err instanceof ApiError && err.errors) setServerErrors(err.errors);
+      shopify.toast.show(errorText(err), { isError: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const query = search.trim().toLowerCase();
+  const visible = saved.messages.filter(
+    (m) =>
+      (group === ALL_GROUPS || m.group === group) &&
+      (query === "" ||
+        m.label.toLowerCase().includes(query) ||
+        (drafts[m.key] ?? m.text).toLowerCase().includes(query) ||
+        m.default.toLowerCase().includes(query)),
+  );
+  const editedCount = saved.messages.filter((m) => m.edited).length;
+
+  return (
+    <>
+      <SaveBar
+        id="miraq-replies-save"
+        dirty={dirty}
+        saving={busy}
+        canSave={canSave}
+        onSave={() => void save()}
+        onDiscard={() => {
+          setDrafts(draftsFrom(saved));
+          setServerErrors({});
+        }}
+      />
+
+      <s-section>
+        <s-stack gap="base">
+          <s-paragraph>
+            Change the wording of the messages the chat sends on your website, Instagram and
+            WhatsApp. Words in curly brackets, like {"{product}"}, are filled in by the chat and
+            need to stay in the message. Clear a box to go back to the default text.
+          </s-paragraph>
+          <s-grid gridTemplateColumns="2fr 1fr" gap="base">
+            <s-search-field
+              label="Search messages"
+              labelAccessibilityVisibility="exclusive"
+              placeholder="Search messages"
+              value={search}
+              onInput={(event) => setSearch(event.currentTarget.value)}
+            />
+            <s-select
+              label="Group"
+              labelAccessibilityVisibility="exclusive"
+              value={group}
+              onChange={(event) => setGroup(event.currentTarget.value)}
+            >
+              <s-option value={ALL_GROUPS}>All groups</s-option>
+              {saved.groups.map((g) => (
+                <s-option key={g} value={g}>
+                  {g}
+                </s-option>
+              ))}
+            </s-select>
+          </s-grid>
+          <s-text color="subdued">
+            {visible.length === saved.messages.length
+              ? `${saved.messages.length} messages`
+              : `${visible.length} of ${saved.messages.length} messages`}
+            {editedCount > 0 ? ` · ${editedCount} edited` : ""}
+          </s-text>
+        </s-stack>
+      </s-section>
+
+      {visible.length === 0 && (
+        <s-section>
+          <s-empty-state heading="No messages match">
+            <s-paragraph slot="subheading">Try other words or another group.</s-paragraph>
+          </s-empty-state>
+        </s-section>
+      )}
+
+      {saved.groups.map((g) => {
+        const inGroup = visible.filter((m) => m.group === g);
+        if (inGroup.length === 0) return null;
+        return (
+          <s-section key={g} heading={g}>
+            <s-stack gap="base">
+              {inGroup.map((m, i) => (
+                <s-stack key={m.key} gap="base">
+                  {i > 0 && <s-divider />}
+                  <MessageEditor
+                    message={m}
+                    value={drafts[m.key] ?? m.text}
+                    error={problems[m.key] ?? serverErrors[m.key]}
+                    whereLabel={saved.where_labels[m.where]}
+                    maxLength={saved.max_length}
+                    busy={busy}
+                    onChange={onChange}
+                  />
+                </s-stack>
+              ))}
+            </s-stack>
+          </s-section>
+        );
+      })}
+    </>
+  );
+}

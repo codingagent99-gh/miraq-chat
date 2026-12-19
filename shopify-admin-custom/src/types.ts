@@ -241,3 +241,31 @@ export interface Handoff extends HandoffSettings {
   /** The link shoppers get; null while it's off or has no valid number. */
   link: string | null;
 }
+
+// GET/POST /shopify/admin/replies (reply_texts.py).
+// The chat's standard messages; a store can reword any of them.
+
+/** Where a message can show; "channels" is Instagram and WhatsApp. */
+export type ReplyWhere = "all" | "website" | "channels" | "whatsapp";
+
+export interface ReplyMessage {
+  key: string;
+  group: string;
+  label: string;
+  where: ReplyWhere;
+  /** MiraQ's wording. */
+  default: string;
+  /** The store's wording: the default unless edited. */
+  text: string;
+  edited: boolean;
+  /** Names the chat fills in, written {name}; an edit keeps all of them. */
+  placeholders: string[];
+}
+
+export interface Replies {
+  /** Group names in list order. */
+  groups: string[];
+  messages: ReplyMessage[];
+  where_labels: Record<ReplyWhere, string>;
+  max_length: number;
+}

@@ -30,6 +30,7 @@ from flask import jsonify
 from handlers.chat_utils import default_pagination
 from handoff_settings import from_features as handoff_from_features
 from store_registry import get_tenant_features
+from reply_texts import reply_text
 
 
 # Sentinel posted by a widget button, if one is ever added. Matched exactly so
@@ -120,8 +121,7 @@ def handle_human_handoff(conversation, page, start_time):
         return jsonify({
             "success": True,
             "bot_message": (
-                "I'm not able to connect you to a person from here right now. "
-                "If you can tell me a bit more about what you're after, I'll try again."
+                reply_text("support.unavailable")
             ),
             "intent": "human_handoff",
             "products": [],
@@ -139,10 +139,7 @@ def handle_human_handoff(conversation, page, start_time):
     return jsonify({
         "success": True,
         "bot_message": (
-            "Sure — you can talk to our team on WhatsApp here:\n\n"
-            f"[Chat with us on WhatsApp]({link})\n\n"
-            "Send the message that opens up and someone will pick it up. "
-            "I'll keep everything here as it is in case you want to come back."
+            reply_text("support.whatsapp_link", link=link)
         ),
         "intent": "human_handoff",
         "products": [],
@@ -180,7 +177,7 @@ def handle_resume_after_handoff(conversation, page, start_time):
     elapsed = round((time.time() - start_time) * 1000)
     return jsonify({
         "success": True,
-        "bot_message": "No problem — I'm still here. What would you like to do?",
+        "bot_message": reply_text("support.resume"),
         "intent": "human_handoff",
         "products": [],
         "suggestions": ["Browse Products", "Track my order"],
