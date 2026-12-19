@@ -659,7 +659,7 @@ def _reorder_link_reply(_reply, actions, added, failed, source_ref, site_url, ca
         bot_message += (
             ('\n\n' + reply_text("reorder.some_skipped", items=', '.join(skipped)))
         )
-    bot_message += f"\n\n{reply_text("cart.checkout_channel")}"
+    bot_message += "\n\n" + reply_text("cart.checkout_channel")
     logger.info(f"Step 3.5: Woo channel reorder → cart link | source_order={source_ref} | "
                 f"lines={len(lines)} | skipped={len(skipped)}")
     return _reply(
