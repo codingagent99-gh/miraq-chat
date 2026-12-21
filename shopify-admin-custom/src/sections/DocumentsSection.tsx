@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiError, deleteDocument, fetchDocuments, uploadDocument } from "../api";
 import type { DocumentsList } from "../types";
 import { useLoadingBar } from "../components/loading";
@@ -41,7 +41,8 @@ export default function DocumentsSection() {
   const [uploading, setUploading] = useState(false);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
-  const zone = useRef<HTMLElementTagNameMap["s-drop-zone"]>(null);
+  // A new key empties the drop zone (its files can't be set from code).
+  const [zoneKey, setZoneKey] = useState(0);
   useLoadingBar(state.kind === "loading");
 
   const load = async () => {
@@ -69,7 +70,7 @@ export default function DocumentsSection() {
       setState({ kind: "ok", list: result });
       setFile(null);
       setTitle("");
-      if (zone.current) zone.current.files = [];
+      setZoneKey((k) => k + 1);
       shopify.toast.show(
         `${result.document.replaced ? "Document replaced" : "Document uploaded"}: ${result.document.title}`,
       );
@@ -180,7 +181,7 @@ export default function DocumentsSection() {
       )}
 
       <s-drop-zone
-        ref={zone}
+        key={zoneKey}
         label="Word document (.docx)"
         accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         onInput={(event) => setFile(event.currentTarget.files[0] ?? null)}

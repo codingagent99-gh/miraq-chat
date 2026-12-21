@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { ApiError, checkRepliesCsv, fetchReplies, fetchRepliesCsv, saveReplies } from "../api";
 import type { Replies, RepliesCsvProblem, ReplyMessage } from "../types";
 import SaveBar from "../components/SaveBar";
@@ -175,7 +175,8 @@ export default function BotRepliesSection() {
   const [downloading, setDownloading] = useState(false);
   const [reading, setReading] = useState(false);
   const [fileProblems, setFileProblems] = useState<RepliesCsvProblem[]>([]);
-  const zone = useRef<HTMLElementTagNameMap["s-drop-zone"]>(null);
+  // A new key empties the drop zone (its files can't be set from code).
+  const [zoneKey, setZoneKey] = useState(0);
   useLoadingBar(state.kind === "loading");
 
   const show = (saved: Replies) => {
@@ -200,9 +201,9 @@ export default function BotRepliesSection() {
   // Read an uploaded CSV: its texts go into the boxes; saving is as usual.
   const readFile = async (file: File | undefined) => {
     if (!file) return;
-    if (zone.current) zone.current.files = [];
     if (!file.name.toLowerCase().endsWith(".csv")) {
       shopify.toast.show("Upload the CSV file downloaded from this page.", { isError: true });
+      setZoneKey((k) => k + 1);
       return;
     }
     setReading(true);
@@ -222,6 +223,7 @@ export default function BotRepliesSection() {
       shopify.toast.show(errorText(err), { isError: true });
     } finally {
       setReading(false);
+      setZoneKey((k) => k + 1);
     }
   };
 
@@ -388,7 +390,7 @@ export default function BotRepliesSection() {
             </s-button>
           </s-stack>
           <s-drop-zone
-            ref={zone}
+            key={zoneKey}
             label="Upload CSV"
             accept=".csv,text/csv"
             disabled={reading || busy}
