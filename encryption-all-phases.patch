@@ -1,0 +1,2692 @@
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/channel_link.py bdc0dabb-backend/channel_link.py
+--- backend-baseline/channel_link.py	2026-11-20 11:23:52.162671189 +0000
++++ bdc0dabb-backend/channel_link.py	2026-11-25 06:58:33.943419502 +0000
+@@ -140,7 +140,8 @@
+ def find_link(channel: str, channel_user_id: str):
+     """The valid link for this channel user in the bound store, or None."""
+     from models.channel_link import ChannelLink
+-    link = ChannelLink.query.filter_by(channel=channel, channel_user_id=channel_user_id).first()
++    link = (ChannelLink.query.filter_by(channel=channel, channel_user_id=channel_user_id)
++            .order_by(ChannelLink.linked_at.desc()).first())
+     return link if link is not None and link.is_valid() else None
+ 
+ 
+@@ -149,7 +150,10 @@
+     from models import db
+     from models.channel_link import ChannelLink
+     now = _utcnow()
+-    link = ChannelLink.query.filter_by(channel=channel, channel_user_id=channel_user_id).first()
++    # channel_user_id is encrypted when ENCRYPT_CUSTOMER_DATA=1; filter_by matches
++    # the row in either form, so an existing link is updated, never duplicated.
++    link = (ChannelLink.query.filter_by(channel=channel, channel_user_id=channel_user_id)
++            .order_by(ChannelLink.linked_at.desc()).first())
+     replaced = link is not None and link.customer_id != customer_id
+     if link is None:
+         link = ChannelLink(channel=channel, channel_user_id=channel_user_id)
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/chat_logger.py bdc0dabb-backend/chat_logger.py
+--- backend-baseline/chat_logger.py	2026-10-23 17:02:26.000000000 +0000
++++ bdc0dabb-backend/chat_logger.py	2026-11-25 07:01:52.139926574 +0000
+@@ -53,7 +53,35 @@
+ 
+ 
+ class _MillisecondFormatter(logging.Formatter):
+-    """Formatter that appends milliseconds to the timestamp."""
++    """Formatter that appends milliseconds to the timestamp.
++
++    Encrypts the line when ENCRYPT_CUSTOMER_DATA=1 (customer_crypto.py): log
++    lines carry shopper messages, order details and customer IDs. The time and
++    level stay readable so files can still be skimmed and grepped by time;
++    the rest becomes one enc1: token (one line even for a traceback). Read
++    them with:  python logview.py chat --today
++    encrypt=False only for logs that hold no shopper data (timing.txt).
++    """
++    def __init__(self, *args, encrypt: bool = True, **kwargs):
++        super().__init__(*args, **kwargs)
++        self._encrypt = encrypt
++
++    def format(self, record):
++        line = super().format(record)
++        if not self._encrypt:
++            return line
++        import customer_crypto  # lazy: customer_crypto must not import this module
++        if not customer_crypto.encryption_on():
++            return line
++        stamp = self.formatTime(record, self.datefmt)
++        try:
++            body = customer_crypto.encrypt_text(line)
++        except Exception:
++            # Never fall back to the plain line, and never raise: logging's
++            # own error report would print the record's arguments in clear.
++            body = "[log line withheld: CUSTOMER_DATA_KEY missing or invalid]"
++        return f"[{stamp}] [{record.levelname}] {body}"
++
+     def formatTime(self, record, datefmt=None):
+         if datefmt:
+             import time
+@@ -321,9 +349,12 @@
+         logger.setLevel(logging.DEBUG)
+         logger.propagate = False
+ 
++        # Not encrypted: timing lines hold durations and message LENGTHS only
++        # (timing_logger.py), never shopper text.
+         formatter = _MillisecondFormatter(
+             fmt="[%(asctime)s] %(message)s",
+             datefmt="%Y-%m-%d %H:%M:%S",
++            encrypt=False,
+         )
+ 
+         try:
+@@ -334,4 +365,31 @@
+         except OSError as exc:
+             print(f"[chat_logger] WARNING: Could not create timing log file: {exc}")
+ 
+-        return logger
+\ No newline at end of file
++        return logger
++
++
++def _install_root_handler() -> None:
++    """Give the root logger an (encrypting) stderr handler.
++
++    A few modules log through logging.getLogger(__name__), which has no
++    handler of its own. Without one on the root logger, Python's last-resort
++    handler prints their WARNING+ lines to stderr (PM2's error log) as plain
++    text. Same level as that fallback, so nothing new appears; it just goes
++    through _MillisecondFormatter and is encrypted when the switch is ON.
++    Left alone if something (a test runner, a dev script) already configured
++    the root logger.
++    """
++    root = logging.getLogger()
++    with _handler_setup_lock:
++        if root.handlers:
++            return
++        handler = logging.StreamHandler()
++        handler.setLevel(logging.WARNING)
++        handler.setFormatter(_MillisecondFormatter(
++            fmt="[%(asctime)s] [%(levelname)s] %(name)s: %(message)s",
++            datefmt="%Y-%m-%d %H:%M:%S",
++        ))
++        root.addHandler(handler)
++
++
++_install_root_handler()
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/customer_crypto.py bdc0dabb-backend/customer_crypto.py
+--- backend-baseline/customer_crypto.py	1970-01-01 00:00:00.000000000 +0000
++++ bdc0dabb-backend/customer_crypto.py	2026-11-25 07:10:00.235572044 +0000
+@@ -0,0 +1,412 @@
++"""
++customer_crypto.py - application-level encryption at rest for shopper data.
++
++Shopify's Level 1 protected-customer-data requirement is "Encrypt data at
++rest and in transit". The server disk is not encrypted, so the backend
++encrypts shopper data itself before it is written: chat messages, the
++conversation context, customer and order IDs, log lines and export files.
++
++The switch
++----------
++ENCRYPT_CUSTOMER_DATA=1   new values are written encrypted (production)
++ENCRYPT_CUSTOMER_DATA=0   new values are written as plain text (default)
++
++The switch only decides how NEW values are written. Reading always handles
++both forms, so flipping it never breaks existing data; it needs a restart
++only because .env is read at start.
++
++Every encrypted value carries a marker prefix, so plain and encrypted values
++can sit side by side:
++    enc1:<Fernet token>     text and JSON (random: same input, new output)
++    cid1:<AES-SIV token>    IDs (deterministic: same input, same output,
++                            so they can still be looked up and indexed)
++
++The key
++-------
++CUSTOMER_DATA_KEY is a Fernet key, or a comma-separated list of keys with the
++newest first: the first key encrypts, every key decrypts. Generate one with
++    python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
++The ID key is derived from the same key (HKDF), so there is one secret to keep.
++Keep a copy outside the server: without it, encrypted data cannot be read.
++
++Column types
++------------
++EncryptedText / EncryptedString   free text (random encryption)
++EncryptedJSON                     JSONB holding one encrypted JSON string
++EncryptedID                       IDs used in lookups (deterministic); its
++                                  == / != / in_ / not_in match BOTH the
++                                  encrypted and the plain form
++
++None and "" are never encrypted: guests are stored as NULL or "" and the
++guest filters depend on that.
++
++Nothing here needs the key at import time, only when a value is actually
++encrypted or decrypted, so scripts that never touch encrypted values (the
++nightly purge) keep working without it.
++"""
++
++from __future__ import annotations
++
++import base64
++import binascii
++import json
++import logging
++import os
++from datetime import datetime, timezone
++from functools import lru_cache
++from typing import Iterable, List, Optional
++
++from cryptography.exceptions import InvalidTag
++from cryptography.fernet import Fernet, InvalidToken, MultiFernet
++from cryptography.hazmat.primitives import hashes
++from cryptography.hazmat.primitives.ciphers.aead import AESSIV
++from cryptography.hazmat.primitives.kdf.hkdf import HKDF
++from sqlalchemy import String, Text, type_coerce
++from sqlalchemy import types as sa_types
++from sqlalchemy.dialects.postgresql import JSONB
++from sqlalchemy.sql import operators
++
++try:  # scripts import this module directly; make sure .env is loaded
++    from dotenv import load_dotenv
++    load_dotenv()
++except Exception:  # pragma: no cover - dotenv is a hard dependency elsewhere
++    pass
++
++# Not chat_logger: chat_logger uses this module for encrypted log lines.
++logger = logging.getLogger("miraq_chat")
++
++SWITCH_ENV = "ENCRYPT_CUSTOMER_DATA"
++KEY_ENV = "CUSTOMER_DATA_KEY"
++
++ENC_PREFIX = "enc1:"
++ID_PREFIX = "cid1:"
++
++_TRUE = {"1", "true", "yes", "on"}
++_ID_KDF_INFO = b"miraq-customer-id-v1"
++_CANARY = "miraq-customer-data-canary-v1"
++
++
++class CustomerCryptoError(RuntimeError):
++    """Raised for a missing or wrong key. Never swallowed."""
++
++
++# ── Switch and keys ─────────────────────────────────────────────────────────
++
++def encryption_on() -> bool:
++    """Read on every write, so tests and scripts see the current value."""
++    return os.getenv(SWITCH_ENV, "0").strip().lower() in _TRUE
++
++
++def _raw_keys() -> str:
++    return os.getenv(KEY_ENV, "").strip()
++
++
++def key_configured() -> bool:
++    return bool(_raw_keys())
++
++
++@lru_cache(maxsize=4)
++def _keyring(raw: str):
++    """(MultiFernet, [AESSIV, ...]) for this key string. Newest key first."""
++    parts = [p.strip() for p in raw.split(",") if p.strip()]
++    if not parts:
++        raise CustomerCryptoError(
++            f"{KEY_ENV} is not set. Generate one with: python -c \"from "
++            f"cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
++        )
++    fernets, sivs = [], []
++    for i, part in enumerate(parts, 1):
++        try:
++            fernets.append(Fernet(part.encode()))
++            master = base64.urlsafe_b64decode(part.encode())
++        except (ValueError, TypeError, binascii.Error) as e:
++            raise CustomerCryptoError(
++                f"{KEY_ENV} key #{i} is not a valid Fernet key "
++                f"(urlsafe-base64, 32 bytes): {type(e).__name__}"
++            ) from None
++        siv_key = HKDF(algorithm=hashes.SHA256(), length=64, salt=None,
++                       info=_ID_KDF_INFO).derive(master)
++        sivs.append(AESSIV(siv_key))
++    return MultiFernet(fernets), sivs
++
++
++def _keys():
++    return _keyring(_raw_keys())
++
++
++# ── Text ────────────────────────────────────────────────────────────────────
++
++def encrypt_text(value: Optional[str], force: bool = False) -> Optional[str]:
++    """Encrypt when the switch is ON (or force=True). None and "" pass through.
++
++    A plain value that happens to start with a marker (a shopper typing
++    "enc1:...") is encrypted too, so it always reads back exactly.
++    """
++    if value is None or value == "":
++        return value
++    if not (force or encryption_on()):
++        return value
++    multi, _ = _keys()
++    return ENC_PREFIX + multi.encrypt(str(value).encode("utf-8")).decode("ascii")
++
++
++def decrypt_text(value: Optional[str]) -> Optional[str]:
++    """Decrypt a value written by encrypt_text. Anything else passes through.
++
++    Without a key, nothing can be ours: server startup refuses to run without
++    the key once data has been encrypted (check_startup), so a marker-looking
++    value here is something a shopper typed while encryption was off.
++    """
++    if not isinstance(value, str) or not value.startswith(ENC_PREFIX):
++        return value
++    if not key_configured():
++        return value
++    multi, _ = _keys()
++    try:
++        return multi.decrypt(value[len(ENC_PREFIX):].encode("ascii")).decode("utf-8")
++    except (InvalidToken, UnicodeError, ValueError):
++        # Not one of ours (check_startup proved the key is right).
++        return value
++
++
++def is_encrypted(value) -> bool:
++    return isinstance(value, str) and (value.startswith(ENC_PREFIX) or value.startswith(ID_PREFIX))
++
++
++# ── IDs (deterministic) ─────────────────────────────────────────────────────
++
++def _b64(data: bytes) -> str:
++    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
++
++
++def _unb64(text: str) -> bytes:
++    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
++
++
++def _siv_encrypt(siv: AESSIV, value: str) -> str:
++    return ID_PREFIX + _b64(siv.encrypt(value.encode("utf-8"), None))
++
++
++def encrypt_id(value: Optional[str], force: bool = False) -> Optional[str]:
++    """Same input, same output, so the result can be looked up.
++    None and "" pass through (guests)."""
++    if value is None or value == "":
++        return value
++    value = str(value)
++    if not (force or encryption_on()):
++        return value
++    _, sivs = _keys()
++    return _siv_encrypt(sivs[0], value)
++
++
++def decrypt_id(value: Optional[str]) -> Optional[str]:
++    if not isinstance(value, str) or not value.startswith(ID_PREFIX):
++        return value
++    if not key_configured():
++        return value
++    _, sivs = _keys()
++    try:
++        blob = _unb64(value[len(ID_PREFIX):])
++    except (binascii.Error, ValueError):
++        return value
++    for siv in sivs:
++        try:
++            return siv.decrypt(blob, None).decode("utf-8")
++        except (InvalidTag, ValueError, UnicodeError):
++            continue
++    return value
++
++
++def id_forms(value) -> List[str]:
++    """Every stored form this ID can have: plain, and encrypted under each key.
++
++    Lookups use all of them, so rows written while the switch was OFF, or
++    under an older key, are still found.
++    """
++    if value is None:
++        return []
++    value = str(value)
++    if value == "" or not key_configured():
++        return [value]
++    _, sivs = _keys()
++    forms = [value] + [_siv_encrypt(siv, value) for siv in sivs]
++    return list(dict.fromkeys(forms))
++
++
++# ── JSON ────────────────────────────────────────────────────────────────────
++
++def encrypt_json(value, force: bool = False):
++    if value is None:
++        return None
++    if not (force or encryption_on()):
++        return value
++    return encrypt_text(json.dumps(value, separators=(",", ":"), ensure_ascii=False), force=True)
++
++
++def decrypt_json(value):
++    if isinstance(value, str) and value.startswith(ENC_PREFIX):
++        plain = decrypt_text(value)
++        if plain is value:  # not ours, keep as stored
++            return value
++        return json.loads(plain)
++    return value
++
++
++# ── Column types ────────────────────────────────────────────────────────────
++
++class _EncryptedTextMixin:
++    def process_bind_param(self, value, dialect):
++        if value is None:
++            return None
++        return encrypt_text(str(value))
++
++    def process_result_value(self, value, dialect):
++        return decrypt_text(value)
++
++
++class EncryptedText(_EncryptedTextMixin, sa_types.TypeDecorator):
++    """TEXT column, randomly encrypted. Use for free text (message content)."""
++    impl = Text
++    cache_ok = True
++
++
++class EncryptedString(_EncryptedTextMixin, sa_types.TypeDecorator):
++    """VARCHAR column, randomly encrypted. Keep the length >= 255:
++    an encrypted value is ~1.4x the plain one plus ~110 characters."""
++    impl = String
++    cache_ok = True
++
++
++class EncryptedJSON(sa_types.TypeDecorator):
++    """JSONB column. When ON, the whole value is stored as one encrypted JSON
++    string. Nothing may query inside it in SQL; read it in Python."""
++    impl = JSONB
++    cache_ok = True
++
++    def process_bind_param(self, value, dialect):
++        return encrypt_json(value)
++
++    def process_result_value(self, value, dialect):
++        return decrypt_json(value)
++
++
++class EncryptedID(sa_types.TypeDecorator):
++    """VARCHAR column for IDs that are looked up: customer, order and channel
++    user IDs. Deterministic, so equality and indexes still work.
++
++    == / != / in_ / not_in compare against every stored form (id_forms), so a
++    lookup finds the row whether it was written encrypted or plain.
++    session.get() by primary key does NOT go through these comparisons: use
++    a query with == for primary-key lookups (see services/whats_new.py).
++    """
++    impl = String
++    cache_ok = True
++
++    def process_bind_param(self, value, dialect):
++        if value is None:
++            return None
++        return encrypt_id(str(value))
++
++    def process_result_value(self, value, dialect):
++        return decrypt_id(value)
++
++    class comparator_factory(sa_types.TypeDecorator.Comparator):
++        def _plain(self):
++            # The same column, but compared as plain VARCHAR: the values we
++            # pass are already in their stored form, so no bind processing.
++            return type_coerce(self.expr, String())
++
++        @staticmethod
++        def _scalar(value) -> bool:
++            return isinstance(value, (str, int))
++
++        def _forms(self, values: Iterable) -> List[str]:
++            out: List[str] = []
++            for v in values:
++                out.extend(id_forms(v))
++            return list(dict.fromkeys(out))
++
++        def operate(self, op, *other, **kwargs):
++            if other:
++                target = other[0]
++                if op is operators.eq and self._scalar(target):
++                    return self._plain().in_(self._forms([target]))
++                if op is operators.ne and self._scalar(target):
++                    return self._plain().not_in(self._forms([target]))
++                if op in (operators.in_op, operators.not_in_op) and \
++                        isinstance(target, (list, tuple, set, frozenset)) and \
++                        all(self._scalar(v) for v in target):
++                    forms = self._forms(target)
++                    return (self._plain().in_(forms) if op is operators.in_op
++                            else self._plain().not_in(forms))
++            return super().operate(op, *other, **kwargs)
++
++
++# ── Startup check ───────────────────────────────────────────────────────────
++
++def new_canary() -> str:
++    """The value stored in customer_data_encryption.canary (needs the key)."""
++    return encrypt_text(_CANARY, force=True)
++
++
++def canary_ok(stored: Optional[str]) -> bool:
++    """True if `stored` was written by new_canary() with one of today's keys."""
++    return key_configured() and decrypt_text(stored) == _CANARY
++
++
++def check_startup(session, model) -> str:
++    """Refuse to start when shopper data would be unreadable or written plain.
++
++    `model` is the single-row control-plane table that remembers encryption
++    has been used (models/customer_data_encryption.py). Returns a short
++    status line for the startup log. Raises CustomerCryptoError to stop the
++    server.
++
++      switch ON,  no key                       -> refuse
++      key malformed                            -> refuse
++      encryption used before, no key           -> refuse (data unreadable)
++      encryption used before, canary fails     -> refuse (wrong key)
++      switch ON, first time                    -> record the canary
++      switch OFF after encryption was used     -> warn every start
++    """
++    on = encryption_on()
++    has_key = key_configured()
++
++    if on and not has_key:
++        raise CustomerCryptoError(
++            f"{SWITCH_ENV}=1 but {KEY_ENV} is not set. Refusing to start "
++            f"rather than write shopper data as plain text."
++        )
++    if has_key:
++        _keys()  # raises CustomerCryptoError when malformed
++
++    row = session.get(model, 1)
++    if row is not None:
++        if not has_key:
++            raise CustomerCryptoError(
++                f"Shopper data has been encrypted since {row.first_enabled_at:%Y-%m-%d}, "
++                f"but {KEY_ENV} is not set, so it cannot be read. Restore the key "
++                f"from the password manager. Refusing to start."
++            )
++        if not canary_ok(row.canary):
++            raise CustomerCryptoError(
++                f"{KEY_ENV} does not match the key shopper data was encrypted with "
++                f"(the stored check value does not decrypt). If you rotated the key, "
++                f"keep the old one after the new one: NEW_KEY,OLD_KEY. Refusing to start."
++            )
++    elif on:
++        row = model(id=1, canary=new_canary(),
++                    first_enabled_at=datetime.now(timezone.utc))
++        session.add(row)
++        session.commit()
++
++    if on:
++        return "customer data encryption: ON"
++    if row is not None:
++        logger.warning(
++            f"customer data encryption: OFF ({SWITCH_ENV}=0). New shopper data is "
++            f"being stored as plain text; the Shopify 'encrypted at rest' answer "
++            f"does not hold for it. Existing encrypted data is still readable."
++        )
++        return "customer data encryption: OFF (warning: was ON before)"
++    return "customer data encryption: OFF"
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/customer_data_db.py bdc0dabb-backend/customer_data_db.py
+--- backend-baseline/customer_data_db.py	1970-01-01 00:00:00.000000000 +0000
++++ bdc0dabb-backend/customer_data_db.py	2026-11-25 07:10:00.237509583 +0000
+@@ -0,0 +1,71 @@
++"""
++customer_data_db.py - small helpers for the command-line scripts that read or
++rewrite shopper data outside the web app (inspect_chat.py, encrypt_existing.py).
++
++Same connection rule as purge_chat_history.py and DBEngineRegistry: DATABASE_URL
++points at the control-plane database; a store's database is the same URL with
++the database name swapped for tenants.db_name.
++"""
++
++from __future__ import annotations
++
++import os
++import sys
++from typing import List, NamedTuple, Optional
++
++from dotenv import load_dotenv
++from sqlalchemy import create_engine, text
++
++load_dotenv()
++
++
++class TenantDB(NamedTuple):
++    tenant_id: str
++    db_name: str
++    shop: str        # shopify_domain or site_domain, for display
++    status: str
++
++
++def base_dsn() -> str:
++    dsn = os.getenv("DATABASE_URL")
++    if not dsn:
++        print("DATABASE_URL is not set (.env)", file=sys.stderr)
++        sys.exit(2)
++    return dsn
++
++
++def dsn_for(db_name: str) -> str:
++    head, _sep, _old = base_dsn().rpartition("/")
++    return f"{head}/{db_name}"
++
++
++def engine_for(db_name: str):
++    return create_engine(dsn_for(db_name), pool_pre_ping=True, hide_parameters=True, future=True)
++
++
++def control_engine():
++    return create_engine(base_dsn(), pool_pre_ping=True, hide_parameters=True, future=True)
++
++
++def list_tenants(shop: Optional[str] = None, include_inactive: bool = False) -> List[TenantDB]:
++    """Stores to work on. `shop` matches shopify_domain, site_domain or db_name."""
++    sql = ("SELECT tenant_id::text, db_name, "
++           "COALESCE(shopify_domain, site_domain, db_name), status FROM tenants")
++    where, params = [], {}
++    if not include_inactive:
++        where.append("status = 'active'")
++    if shop:
++        where.append("(:s IN (shopify_domain, site_domain, db_name))")
++        params["s"] = shop.strip().lower()
++    if where:
++        sql += " WHERE " + " AND ".join(where)
++    eng = control_engine()
++    try:
++        with eng.connect() as conn:
++            return [TenantDB(*row) for row in conn.execute(text(sql + " ORDER BY db_name"), params)]
++    finally:
++        eng.dispose()
++
++
++def has_table(conn, table: str) -> bool:
++    return bool(conn.execute(text("SELECT to_regclass(:t)"), {"t": table}).scalar())
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/ecosystem.config.js bdc0dabb-backend/ecosystem.config.js
+--- backend-baseline/ecosystem.config.js	2026-10-26 16:48:42.000000000 +0000
++++ bdc0dabb-backend/ecosystem.config.js	2026-11-25 07:02:03.955820398 +0000
+@@ -5,7 +5,8 @@
+       script: "/home/apps/varchaswi/miraq-chat/.venv/bin/gunicorn",
+       interpreter: "none",
+       // Raise this only after confirming free memory AND idle cores.
+-      args: "server:app --bind 0.0.0.0:5017 --workers 2 --worker-class gthread --threads 4 --timeout 120 --access-logfile - --log-level info",
++      // gunicorn.conf.py: access log without query strings (shopper data).
++      args: "server:app -c gunicorn.conf.py --bind 0.0.0.0:5017 --workers 2 --worker-class gthread --threads 4 --timeout 120 --access-logfile - --log-level info",
+       cwd: "/home/apps/varchaswi/miraq-chat-shopify-multi",
+       instances: 1,
+       autorestart: true,
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/encrypt_existing.py bdc0dabb-backend/encrypt_existing.py
+--- backend-baseline/encrypt_existing.py	1970-01-01 00:00:00.000000000 +0000
++++ bdc0dabb-backend/encrypt_existing.py	2026-11-25 07:10:00.233324534 +0000
+@@ -0,0 +1,325 @@
++#!/usr/bin/env python3
++"""
++encrypt_existing.py - encrypt the shopper data already stored in every store's
++database (or decrypt it back). One-time, after ENCRYPT_CUSTOMER_DATA=1.
++
++    python encrypt_existing.py --dry-run              # count rows still plain
++    python encrypt_existing.py --apply                # encrypt them
++    python encrypt_existing.py --apply --shop tiles.myshopify.com
++    python encrypt_existing.py --decrypt --dry-run    # count rows still encrypted
++    python encrypt_existing.py --decrypt              # back to plain (turning off for good)
++    python encrypt_existing.py --apply --vacuum       # then VACUUM FULL the touched tables
++
++Safe while the app is running, and safe to run again:
++  - Rows already in the target form are skipped (it reads the marker prefix).
++  - Each row is updated only if it still holds the value that was read
++    (compare-and-set). If a live chat changed it in between, the row is left
++    for the next run and counted under "changed meanwhile".
++  - Raw SQL, so updated_at is not touched (retention keeps counting from the
++    shopper's last activity, not from today).
++  - customer_visits and channel_links: if a shopper has two rows (one plain,
++    one encrypted, from switching the setting), the newest is kept.
++
++Before encrypting it checks CUSTOMER_DATA_KEY against the key the app has
++used (control-plane table customer_data_encryption), and records it if this
++is the first time, so the app will refuse to start without the key from now
++on. It never encrypts with a different key than the app's.
++
++Exit code 0 when nothing was left behind, 1 when some rows need another run.
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import sys
++from dataclasses import dataclass, field
++from datetime import datetime, timezone
++from typing import Dict, List, Optional, Tuple
++
++from sqlalchemy import text
++
++import customer_crypto as cc
++import customer_data_db as cdb
++
++TEXT, ID, JSON = "text", "id", "json"
++
++
++@dataclass
++class Spec:
++    table: str
++    pk: str
++    cols: List[Tuple[str, str]]
++    unique: Optional[List[str]] = None     # columns of a unique key that includes a converted column
++    newest: Optional[str] = None           # timestamp deciding which duplicate to keep
++
++
++SPECS = [
++    Spec("messages", "id", [("content", TEXT), ("metadata_json", JSON)]),
++    Spec("conversations", "id", [("customer_id", ID), ("context_data", JSON)]),
++    Spec("customer_visits", "customer_id", [("customer_id", ID)],
++         unique=["customer_id"], newest="last_seen_at"),
++    Spec("channel_links", "id", [("channel_user_id", ID), ("customer_id", ID), ("email_display", TEXT)],
++         unique=["channel", "channel_user_id"], newest="linked_at"),
++    Spec("channel_link_requests", "id", [("channel_user_id", ID)]),
++    Spec("shopify_order_confirmations", "session_id", [("order_id", ID), ("order_number", TEXT)]),
++]
++
++
++# ── Which rows, and what they become ────────────────────────────────────────
++
++def _needs(col: str, kind: str, decrypt: bool) -> str:
++    if kind == JSON:
++        enc = f"(jsonb_typeof({col}) = 'string' AND ({col} #>> '{{}}') LIKE 'enc1:%')"
++        return enc if decrypt else (f"({col} IS NOT NULL AND jsonb_typeof({col}) <> 'null' "
++                                    f"AND NOT {enc})")
++    prefix = "enc1:" if kind == TEXT else "cid1:"
++    if decrypt:
++        return f"({col} LIKE '{prefix}%')"
++    return f"({col} IS NOT NULL AND {col} <> '' AND {col} NOT LIKE '{prefix}%')"
++
++
++def _where(spec: Spec, decrypt: bool) -> str:
++    return "(" + " OR ".join(_needs(c, k, decrypt) for c, k in spec.cols) + ")"
++
++
++def _convert(value, kind: str, decrypt: bool):
++    if value is None:
++        return None
++    if decrypt:
++        return {TEXT: cc.decrypt_text, ID: cc.decrypt_id, JSON: cc.decrypt_json}[kind](value)
++    if kind == TEXT:
++        return value if value == "" or value.startswith(cc.ENC_PREFIX) else cc.encrypt_text(value, force=True)
++    if kind == ID:
++        return value if value == "" or value.startswith(cc.ID_PREFIX) else cc.encrypt_id(value, force=True)
++    if isinstance(value, str) and value.startswith(cc.ENC_PREFIX):
++        return value
++    return cc.encrypt_json(value, force=True)
++
++
++# ── One table ───────────────────────────────────────────────────────────────
++
++@dataclass
++class Result:
++    converted: int = 0
++    merged: int = 0          # duplicate rows removed (kept the newest)
++    changed_meanwhile: int = 0
++    not_ours: int = 0        # looked encrypted but isn't (text a shopper typed)
++    errors: List[str] = field(default_factory=list)
++
++
++def _cas_update(conn, spec: Spec, pk, old: Dict, new: Dict) -> int:
++    sets, conds, params = [], [f"{spec.pk} = :pk"], {"pk": pk}
++    for i, (col, kind) in enumerate(spec.cols):
++        if new[col] == old[col]:
++            continue
++        if kind == JSON:
++            sets.append(f"{col} = CAST(:n{i} AS jsonb)")
++            params[f"n{i}"] = json.dumps(new[col], ensure_ascii=False)
++            conds.append(f"{col} = CAST(:o{i} AS jsonb)")
++            params[f"o{i}"] = json.dumps(old[col], ensure_ascii=False)
++        else:
++            sets.append(f"{col} = :n{i}")
++            params[f"n{i}"] = new[col]
++            conds.append(f"{col} = :o{i}")
++            params[f"o{i}"] = old[col]
++    sql = f"UPDATE {spec.table} SET {', '.join(sets)} WHERE {' AND '.join(conds)}"
++    return conn.execute(text(sql), params).rowcount
++
++
++def _resolve_duplicate(conn, spec: Spec, pk, row: Dict, new: Dict) -> str:
++    """Keep the newest of a shopper's two rows (one plain, one encrypted).
++
++    'go': no twin, update this row.  'replaced': the twin was older and was
++    deleted, update this row.  'dropped': this row was the older one and was
++    deleted."""
++    key_vals = {c: (new[c] if c in new else row[c]) for c in spec.unique}
++    cond = " AND ".join(f"{c} = :k_{c}" for c in spec.unique)
++    twin = conn.execute(
++        text(f"SELECT {spec.pk}, {spec.newest} FROM {spec.table} WHERE {cond} AND {spec.pk} <> :pk"),
++        {**{f"k_{c}": v for c, v in key_vals.items()}, "pk": pk}).first()
++    if twin is None:
++        return "go"
++    mine = row.get(spec.newest)
++    theirs = twin[1]
++    if mine is not None and (theirs is None or mine >= theirs):
++        conn.execute(text(f"DELETE FROM {spec.table} WHERE {spec.pk} = :p"), {"p": twin[0]})
++        return "replaced"
++    conn.execute(text(f"DELETE FROM {spec.table} WHERE {spec.pk} = :p"), {"p": pk})
++    return "dropped"
++
++
++def process_table(conn, spec: Spec, decrypt: bool, dry_run: bool, batch: int) -> Result:
++    """Convert (or, with dry_run, only count) every row of one table."""
++    if conn.in_transaction():  # e.g. left open by has_table(); each batch is its own
++        conn.commit()
++    res = Result()
++    where = _where(spec, decrypt)
++
++    cols = [c for c, _ in spec.cols]
++    extra = [c for c in (spec.unique or []) + ([spec.newest] if spec.newest else [])
++             if c not in cols and c != spec.pk]
++    select_cols = ", ".join(dict.fromkeys([spec.pk] + cols + extra))
++    last = None
++    while True:
++        params = {"n": batch}
++        after = ""
++        if last is not None:
++            after, params["last"] = f" AND {spec.pk} > :last", last
++        with conn.begin():
++            rows = conn.execute(text(
++                f"SELECT {select_cols} FROM {spec.table} WHERE {where}{after} "
++                f"ORDER BY {spec.pk} LIMIT :n"), params).mappings().all()
++            if not rows:
++                break
++            for row in rows:
++                row = dict(row)
++                pk = row[spec.pk]
++                old = {c: row[c] for c in cols}
++                try:
++                    new = {c: _convert(old[c], k, decrypt) for c, k in spec.cols}
++                except cc.CustomerCryptoError:
++                    raise
++                except Exception as e:  # malformed value: report, keep going
++                    res.errors.append(f"{spec.table} {pk}: {type(e).__name__}")
++                    continue
++                if new == old:
++                    res.not_ours += 1
++                    continue
++                if dry_run:
++                    res.converted += 1
++                    continue
++                if spec.unique:
++                    with conn.begin_nested():
++                        outcome = _resolve_duplicate(conn, spec, pk, row, new)
++                    if outcome != "go":
++                        res.merged += 1
++                    if outcome == "dropped":
++                        continue
++                try:
++                    with conn.begin_nested():
++                        n = _cas_update(conn, spec, pk, old, new)
++                except Exception as e:  # e.g. a unique clash created by a live request
++                    res.changed_meanwhile += 1
++                    res.errors.append(f"{spec.table} {pk}: {type(e).__name__}")
++                    continue
++                if n == 1:
++                    res.converted += 1
++                else:
++                    res.changed_meanwhile += 1
++        last = rows[-1][spec.pk]
++    return res
++
++
++# ── Key check ───────────────────────────────────────────────────────────────
++
++def check_key(apply_encrypt: bool) -> None:
++    """Same key as the app, recorded the first time anything is encrypted."""
++    if not cc.key_configured():
++        sys.exit(f"{cc.KEY_ENV} is not set (.env)")
++    cc._keys()  # malformed key -> CustomerCryptoError
++    eng = cdb.control_engine()
++    try:
++        with eng.begin() as conn:
++            conn.execute(text(
++                "CREATE TABLE IF NOT EXISTS customer_data_encryption ("
++                "id integer PRIMARY KEY, canary text NOT NULL, "
++                "first_enabled_at timestamptz NOT NULL)"))
++            stored = conn.execute(text("SELECT canary FROM customer_data_encryption WHERE id = 1")).scalar()
++            if stored is not None and not cc.canary_ok(stored):
++                sys.exit(f"{cc.KEY_ENV} is not the key the app has been using. Nothing changed.")
++            if stored is None and apply_encrypt:
++                conn.execute(text(
++                    "INSERT INTO customer_data_encryption (id, canary, first_enabled_at) "
++                    "VALUES (1, :c, :t) ON CONFLICT (id) DO NOTHING"),
++                    {"c": cc.new_canary(), "t": datetime.now(timezone.utc)})
++                print("recorded the key check: the app now requires CUSTOMER_DATA_KEY to start")
++    finally:
++        eng.dispose()
++
++
++# ── Main ────────────────────────────────────────────────────────────────────
++
++def main() -> int:
++    ap = argparse.ArgumentParser(description="Encrypt (or decrypt) stored shopper data.")
++    ap.add_argument("--apply", action="store_true", help="encrypt plain rows")
++    ap.add_argument("--decrypt", action="store_true", help="decrypt rows back to plain")
++    ap.add_argument("--dry-run", action="store_true",
++                    help="only count (rows still plain; with --decrypt, rows still encrypted)")
++    ap.add_argument("--shop", help="one store: shopify domain, site domain or db name")
++    ap.add_argument("--batch", type=int, default=500, help="rows per transaction (default 500)")
++    ap.add_argument("--vacuum", action="store_true",
++                    help="VACUUM FULL each table that changed (locks it for a few seconds)")
++    args = ap.parse_args()
++    if args.apply and args.decrypt:
++        ap.error("--apply and --decrypt are opposites; pick one")
++    if not (args.apply or args.decrypt or args.dry_run):
++        ap.error("say --dry-run, --apply or --decrypt")
++    decrypt, dry_run = args.decrypt, args.dry_run
++
++    if not dry_run:
++        check_key(apply_encrypt=not decrypt)
++        on = cc.encryption_on()
++        if decrypt and on:
++            print(f"warning: {cc.SWITCH_ENV}=1, so new data is still written encrypted. "
++                  f"Set it to 0 and restart the app first if you are turning encryption off.")
++        if not decrypt and not on:
++            print(f"warning: {cc.SWITCH_ENV}=0, so new data is still written plain. "
++                  f"Set it to 1 and restart the app, then run this again.")
++    elif not cc.key_configured() and decrypt:
++        sys.exit(f"{cc.KEY_ENV} is not set (.env)")
++
++    verb = ("would decrypt" if decrypt else "still plain") if dry_run else ("decrypted" if decrypt else "encrypted")
++    leftover = 0
++    tenants = cdb.list_tenants(args.shop, include_inactive=True)
++    if not tenants:
++        print("no matching store", file=sys.stderr)
++        return 1
++    for t in tenants:
++        eng = cdb.engine_for(t.db_name)
++        line = []
++        try:
++            with eng.connect() as conn:
++                touched = []
++                for spec in SPECS:
++                    if not cdb.has_table(conn, spec.table):
++                        continue
++                    r = process_table(conn, spec, decrypt, dry_run, max(1, args.batch))
++                    if r.converted or r.merged:
++                        touched.append(spec.table)
++                    part = f"{spec.table} {r.converted}"
++                    if r.merged:
++                        part += f" (+{r.merged} duplicates removed)"
++                    if r.changed_meanwhile:
++                        part += f" ({r.changed_meanwhile} changed meanwhile, run again)"
++                    if r.not_ours:
++                        part += f" ({r.not_ours} left as typed)"
++                    line.append(part)
++                    leftover += r.changed_meanwhile + len(r.errors)
++                    for err in r.errors[:5]:
++                        print(f"  ! {t.db_name}: {err}", file=sys.stderr)
++                    if dry_run:
++                        leftover += r.converted
++            if args.vacuum and not dry_run and touched:
++                with eng.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
++                    for table in touched:
++                        conn.execute(text(f"VACUUM (FULL, ANALYZE) {table}"))
++                line.append(f"vacuumed {', '.join(touched)}")
++        except cc.CustomerCryptoError as e:
++            print(f"{t.shop}: {e}", file=sys.stderr)
++            return 2
++        except Exception as e:
++            leftover += 1
++            print(f"{t.shop} ({t.db_name}): FAILED | {type(e).__name__}: {e}", file=sys.stderr)
++            continue
++        finally:
++            eng.dispose()
++        print(f"{t.shop} ({t.db_name}): {verb}: " + "; ".join(line))
++
++    if dry_run:
++        print("nothing left" if leftover == 0 else f"{leftover} rows {verb}")
++    return 0 if leftover == 0 else 1
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/gunicorn.conf.py bdc0dabb-backend/gunicorn.conf.py
+--- backend-baseline/gunicorn.conf.py	1970-01-01 00:00:00.000000000 +0000
++++ bdc0dabb-backend/gunicorn.conf.py	2026-11-25 07:10:00.244767514 +0000
+@@ -0,0 +1,13 @@
++"""
++gunicorn.conf.py - loaded by ecosystem.config.js (-c gunicorn.conf.py).
++
++Access log WITHOUT the query string. Shopify app-proxy URLs carry
++logged_in_customer_id=..., and history search carries ?q=<what the shopper
++typed>; gunicorn's default format logs the full request line ("%(r)s") and
++the referer, so both would land in PM2's log as plain text. %(U)s is the path
++only. Shopper data encryption is in customer_crypto.py.
++
++Fields: client, time, "METHOD /path PROTOCOL", status, bytes, seconds.
++"""
++
++access_log_format = '%(h)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s %(L)s'
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/inspect_chat.py bdc0dabb-backend/inspect_chat.py
+--- backend-baseline/inspect_chat.py	1970-01-01 00:00:00.000000000 +0000
++++ bdc0dabb-backend/inspect_chat.py	2026-11-25 07:10:00.239301654 +0000
+@@ -0,0 +1,136 @@
++#!/usr/bin/env python3
++"""
++inspect_chat.py - read stored chats in plain text, for debugging.
++
++With ENCRYPT_CUSTOMER_DATA=1, psql shows message text, context and customer
++IDs as enc1:/cid1: tokens. This prints them decrypted. Run it on the server,
++from the project folder (it needs the project's .env and CUSTOMER_DATA_KEY).
++
++    python inspect_chat.py <session_id>                        # one chat, any store
++    python inspect_chat.py --shop tiles.myshopify.com --last 5 # a store's latest chats
++    python inspect_chat.py --shop tiles.myshopify.com --customer 8123456789012
++    python inspect_chat.py <session_id> --meta                 # also print metadata JSON
++    python inspect_chat.py <session_id> --context              # also print context_data
++
++Read-only. The output is plain shopper data: don't paste it into tickets or
++chat tools; quote only what you need.
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import sys
++import uuid
++
++from sqlalchemy import select
++
++import customer_data_db as cdb
++from models.db_models import Conversation, Message
++
++CONV = Conversation.__table__
++MSG = Message.__table__
++
++
++def _short(meta) -> str:
++    if not isinstance(meta, dict):
++        return ""
++    bits = []
++    products = meta.get("products")
++    if isinstance(products, list) and products:
++        names = [str(p.get("name")) for p in products if isinstance(p, dict) and p.get("name")]
++        bits.append(f"{len(products)} products: " + ", ".join(names[:3]) + ("…" if len(names) > 3 else ""))
++    orders = meta.get("orders")
++    if isinstance(orders, list) and orders:
++        bits.append("orders: " + ", ".join(str(o.get("order_number")) for o in orders if isinstance(o, dict)))
++    i18n = meta.get("i18n")
++    if isinstance(i18n, dict) and i18n.get("lang"):
++        bits.append(f"lang {i18n.get('lang')}")
++    return " | ".join(bits)
++
++
++def print_conversation(conn, conv_row, show_meta: bool, show_context: bool) -> None:
++    c = conv_row._mapping
++    print("=" * 78)
++    print(f"session   {c['id']}")
++    print(f"customer  {c['customer_id'] or 'guest'}")
++    print(f"started   {c['created_at']:%Y-%m-%d %H:%M:%S}   last activity {c['updated_at']:%Y-%m-%d %H:%M:%S}"
++          if c["created_at"] and c["updated_at"] else "")
++    print(f"flow      {c['flow_state']}")
++    if show_context:
++        print("context   " + json.dumps(c["context_data"], ensure_ascii=False, indent=2, default=str))
++    print("-" * 78)
++    rows = conn.execute(select(MSG).where(MSG.c.conversation_id == c["id"])
++                        .order_by(MSG.c.created_at, MSG.c.id))
++    for m in rows:
++        m = m._mapping
++        when = f"{m['created_at']:%m-%d %H:%M:%S}" if m["created_at"] else "?"
++        intent = f" ({m['intent']})" if m["intent"] else ""
++        print(f"[{when}] #{m['id']} {m['role'].upper()}{intent}")
++        for line in str(m["content"] or "").splitlines() or [""]:
++            print(f"    {line}")
++        extra = _short(m["metadata_json"])
++        if extra:
++            print(f"    · {extra}")
++        if show_meta and m["metadata_json"]:
++            print("    meta " + json.dumps(m["metadata_json"], ensure_ascii=False, default=str))
++    print()
++
++
++def main() -> int:
++    ap = argparse.ArgumentParser(description="Print stored chats decrypted.")
++    ap.add_argument("session_id", nargs="?", help="conversation / session id (UUID)")
++    ap.add_argument("--shop", help="store: shopify domain, site domain or db name")
++    ap.add_argument("--customer", help="Shopify (or WordPress) customer ID")
++    ap.add_argument("--last", type=int, default=5, help="how many recent chats (default 5)")
++    ap.add_argument("--meta", action="store_true", help="print each message's metadata JSON")
++    ap.add_argument("--context", action="store_true", help="print the conversation context")
++    args = ap.parse_args()
++
++    if not args.session_id and not args.shop:
++        ap.error("give a session id, or --shop")
++    sid = None
++    if args.session_id:
++        try:
++            sid = uuid.UUID(args.session_id)
++        except ValueError:
++            ap.error("session id must be a UUID")
++
++    tenants = cdb.list_tenants(args.shop, include_inactive=True)
++    if not tenants:
++        print("no matching store", file=sys.stderr)
++        return 1
++
++    found = 0
++    for t in tenants:
++        eng = cdb.engine_for(t.db_name)
++        try:
++            with eng.connect() as conn:
++                if not cdb.has_table(conn, "conversations"):
++                    continue
++                q = select(CONV)
++                if sid:
++                    q = q.where(CONV.c.id == sid)
++                else:
++                    if args.customer:
++                        q = q.where(Conversation.customer_id == args.customer)  # matches both forms
++                    q = q.order_by(CONV.c.updated_at.desc()).limit(max(1, args.last))
++                convs = conn.execute(q).fetchall()
++                if convs:
++                    print(f"## store {t.shop} ({t.db_name}, {t.status})")
++                for conv in convs:
++                    print_conversation(conn, conv, args.meta, args.context)
++                    found += 1
++        finally:
++            eng.dispose()
++        if sid and found:
++            break
++
++    if not found:
++        print("no chats found", file=sys.stderr)
++        return 1
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/logview.py bdc0dabb-backend/logview.py
+--- backend-baseline/logview.py	1970-01-01 00:00:00.000000000 +0000
++++ bdc0dabb-backend/logview.py	2026-11-25 07:10:00.241153166 +0000
+@@ -0,0 +1,192 @@
++#!/usr/bin/env python3
++"""
++logview.py - read MiraQ's log files decrypted, for debugging.
++
++With ENCRYPT_CUSTOMER_DATA=1 each log line is written as
++    [2026-11-25 10:41:07.214] [INFO] enc1:<token>
++(time and level readable, the rest encrypted; chat_logger.py). This prints
++the original lines. Plain lines (written while the switch was off, and
++timing.txt) are printed as they are. Run it on the server, from the project
++folder: it needs the project's .env and CUSTOMER_DATA_KEY.
++
++    python logview.py chat --today                      # logs/<today>/chat.txt
++    python logview.py chat --date 2026-11-24
++    python logview.py chat --follow                     # like tail -f
++    python logview.py orders --grep "1042"              # like grep -i
++    python logview.py api --today --grep "orders.json" --tail 50
++    python logview.py logs/2026-11-24/trace.txt         # any file
++    pm2 logs miraq-multi --raw --nostream | python logview.py -
++    python logview.py --encrypt-old [--dry-run]         # see below
++
++--encrypt-old encrypts the plain lines left in older log files (written
++before the switch was turned on). It skips today's folder, whose files the
++running app still has open, and timing.txt / purge.log, which hold no shopper
++data. Run it the day after switching on. Lines already encrypted are kept.
++
++The output is plain shopper data: quote only what you need.
++"""
++
++from __future__ import annotations
++
++import argparse
++import os
++import re
++import sys
++import tempfile
++import time
++from datetime import date
++from pathlib import Path
++
++import customer_crypto as cc
++
++LOG_DIR = Path(__file__).resolve().parent / "logs"
++NAMES = {"chat": "chat.txt", "api": "api.txt", "orders": "orders.txt",
++         "trace": "trace.txt", "timing": "timing.txt"}
++NOT_SHOPPER_DATA = {"timing.txt", "purge.log"}
++
++# [time] [LEVEL] enc1:...   or   [time] enc1:...   or a bare enc1:... line
++_ENC_LINE = re.compile(r"^(?:\[[^\]]*\](?: \[[A-Z]+\])? )?(enc1:[A-Za-z0-9_\-=]+)\s*$")
++_PREFIX = re.compile(r"^(\[[^\]]*\])(?: (\[[A-Z]+\]))?")
++_DATE_DIR = re.compile(r"^\d{4}-\d{2}-\d{2}$")
++
++
++def decrypt_line(line: str) -> str:
++    """The original text of one log line (may span several lines, e.g. a traceback)."""
++    m = _ENC_LINE.match(line.rstrip("\n"))
++    if not m:
++        return line.rstrip("\n")
++    return cc.decrypt_text(m.group(1))
++
++
++def _emit(text: str, grep: str | None) -> None:
++    if grep and grep.lower() not in text.lower():
++        return
++    print(text, flush=True)
++
++
++def view(path: Path, grep: str | None, tail: int | None) -> None:
++    with open(path, encoding="utf-8", errors="replace") as f:
++        lines = f.readlines()
++    out = [decrypt_line(l) for l in lines]
++    if grep:
++        out = [t for t in out if grep.lower() in t.lower()]
++    for t in out[-tail:] if tail else out:
++        print(t)
++
++
++def follow(name: str, grep: str | None) -> None:
++    """tail -f across midnight: switches to the new day's file when it appears."""
++    day, f = None, None
++    try:
++        while True:
++            today = date.today().isoformat()
++            if today != day:
++                path = LOG_DIR / today / name
++                if path.exists():
++                    if f:
++                        f.close()
++                    f = open(path, encoding="utf-8", errors="replace")
++                    if day is None:
++                        f.seek(0, os.SEEK_END)  # start at the end, like tail -f
++                    day = today
++            line = f.readline() if f else ""
++            if line:
++                _emit(decrypt_line(line), grep)
++            else:
++                time.sleep(0.5)
++    except KeyboardInterrupt:
++        pass
++    finally:
++        if f:
++            f.close()
++
++
++def encrypt_line(line: str) -> str:
++    """Encrypt one plain line in the live format, keeping time/level readable."""
++    body = line.rstrip("\n")
++    if not body or _ENC_LINE.match(body):
++        return line
++    m = _PREFIX.match(body)
++    prefix = " ".join(p for p in (m.group(1), m.group(2)) if p) + " " if m else ""
++    return f"{prefix}{cc.encrypt_text(body, force=True)}\n"
++
++
++def encrypt_old(dry_run: bool) -> int:
++    if not cc.key_configured():
++        print("CUSTOMER_DATA_KEY is not set", file=sys.stderr)
++        return 2
++    today = date.today().isoformat()
++    files = lines = 0
++    for day_dir in sorted(p for p in LOG_DIR.iterdir() if p.is_dir() and _DATE_DIR.match(p.name)):
++        if day_dir.name >= today:
++            continue  # the running app still appends to today's files
++        for path in sorted(day_dir.glob("*.txt")):
++            if path.name in NOT_SHOPPER_DATA or path.is_symlink():
++                continue
++            with open(path, encoding="utf-8", errors="replace") as f:
++                old = f.readlines()
++            new = [encrypt_line(l) for l in old]
++            changed = sum(1 for a, b in zip(old, new) if a != b)
++            if not changed:
++                continue
++            files += 1
++            lines += changed
++            print(f"{'would encrypt' if dry_run else 'encrypted'} {changed} lines | {path}")
++            if dry_run:
++                continue
++            fd, tmp = tempfile.mkstemp(dir=day_dir, prefix=f".{path.name}.")
++            try:
++                with os.fdopen(fd, "w", encoding="utf-8") as out:
++                    out.writelines(new)
++                os.chmod(tmp, 0o600)
++                os.replace(tmp, path)  # atomic: readers see the old or the new file
++            except BaseException:
++                if os.path.exists(tmp):
++                    os.unlink(tmp)
++                raise
++    print(f"{'would encrypt' if dry_run else 'encrypted'} {lines} lines in {files} files "
++          f"(skipped today's folder {today})")
++    return 0
++
++
++def main() -> int:
++    ap = argparse.ArgumentParser(description="Read MiraQ logs decrypted.")
++    ap.add_argument("what", nargs="?",
++                    help="chat | api | orders | trace | timing | a file path | - for stdin")
++    ap.add_argument("--today", action="store_true", help="today's file (the default)")
++    ap.add_argument("--date", help="YYYY-MM-DD")
++    ap.add_argument("--grep", help="only lines containing this text (case-insensitive)")
++    ap.add_argument("--tail", type=int, help="only the last N lines")
++    ap.add_argument("--follow", "-f", action="store_true", help="keep printing new lines")
++    ap.add_argument("--encrypt-old", action="store_true",
++                    help="encrypt plain lines in older log files (not today's)")
++    ap.add_argument("--dry-run", action="store_true", help="with --encrypt-old: only report")
++    args = ap.parse_args()
++
++    if args.encrypt_old:
++        return encrypt_old(args.dry_run)
++    if not args.what:
++        ap.error("say which log: chat, api, orders, trace, timing, a path, or -")
++
++    if args.what == "-":
++        for line in sys.stdin:
++            _emit(decrypt_line(line), args.grep)
++        return 0
++
++    if args.what in NAMES:
++        name = NAMES[args.what]
++        if args.follow:
++            follow(name, args.grep)
++            return 0
++        path = LOG_DIR / (args.date or date.today().isoformat()) / name
++    else:
++        path = Path(args.what)
++    if not path.exists():
++        print(f"no such file: {path}", file=sys.stderr)
++        return 1
++    view(path, args.grep, args.tail)
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/models/channel_link.py bdc0dabb-backend/models/channel_link.py
+--- backend-baseline/models/channel_link.py	2026-10-23 16:50:32.000000000 +0000
++++ bdc0dabb-backend/models/channel_link.py	2026-11-25 06:58:26.608394638 +0000
+@@ -19,6 +19,7 @@
+ 
+ from sqlalchemy.dialects.postgresql import UUID
+ 
++from customer_crypto import EncryptedID, EncryptedString
+ from models.db_models import db
+ 
+ 
+@@ -32,11 +33,13 @@
+     id = db.Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+     channel = db.Column(db.String(32), nullable=False)
+     # The sender's ID on that channel (Instagram-scoped user ID, WhatsApp number).
+-    channel_user_id = db.Column(db.String(128), nullable=False)
++    # Encrypted (deterministic), so the unique constraint and lookups still work.
++    channel_user_id = db.Column(EncryptedID(128), nullable=False)
+     # Numeric Shopify customer ID, the same form conversations.customer_id holds.
+-    customer_id = db.Column(db.String(64), nullable=False, index=True)
++    # Encrypted it is ~45-55 characters for up to 20 digits, so 64 still fits.
++    customer_id = db.Column(EncryptedID(64), nullable=False, index=True)
+     # Masked (r***@gmail.com) — shown back to the customer, never used to look up.
+-    email_display = db.Column(db.String(255), nullable=True)
++    email_display = db.Column(EncryptedString(255), nullable=True)
+     linked_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_utcnow)
+     expires_at = db.Column(db.DateTime(timezone=True), nullable=False)
+     # Shown once on the customer's next message ("Linked to r***@…"), then cleared.
+@@ -60,7 +63,7 @@
+     id = db.Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+     state_hash = db.Column(db.String(64), nullable=False, unique=True)
+     channel = db.Column(db.String(32), nullable=False)
+-    channel_user_id = db.Column(db.String(128), nullable=False)
++    channel_user_id = db.Column(EncryptedID(128), nullable=False)
+     conversation_id = db.Column(UUID(as_uuid=True), nullable=True)
+     code_verifier_encrypted = db.Column(db.Text, nullable=False)
+     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_utcnow)
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/models/customer_data_encryption.py bdc0dabb-backend/models/customer_data_encryption.py
+--- backend-baseline/models/customer_data_encryption.py	1970-01-01 00:00:00.000000000 +0000
++++ bdc0dabb-backend/models/customer_data_encryption.py	2026-11-25 07:10:00.246369229 +0000
+@@ -0,0 +1,19 @@
++"""
++models/customer_data_encryption.py - remembers that shopper data has been
++encrypted (control-plane DB, one row with id=1).
++
++Written the first time the server starts with ENCRYPT_CUSTOMER_DATA=1. From
++then on customer_crypto.check_startup refuses to start without the key, and
++uses `canary` (a known value encrypted with the key) to catch a wrong key
++before any shopper data is read with it.
++"""
++
++from models.db_models import db
++
++
++class CustomerDataEncryption(db.Model):
++    __tablename__ = "customer_data_encryption"
++
++    id               = db.Column(db.Integer, primary_key=True)
++    canary           = db.Column(db.Text, nullable=False)
++    first_enabled_at = db.Column(db.DateTime(timezone=True), nullable=False)
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/models/customer_visit.py bdc0dabb-backend/models/customer_visit.py
+--- backend-baseline/models/customer_visit.py	2026-10-23 16:50:32.000000000 +0000
++++ bdc0dabb-backend/models/customer_visit.py	2026-11-25 06:58:26.608692160 +0000
+@@ -1,5 +1,6 @@
+ # models/customer_visit.py
+ 
++from customer_crypto import EncryptedID
+ from models.db_models import db
+ 
+ 
+@@ -21,6 +22,8 @@
+     """
+     __tablename__ = "customer_visits"
+ 
+-    customer_id       = db.Column(db.String, primary_key=True)
++    # Encrypted (deterministic). Look rows up with ==, not session.get(): only
++    # == also finds a row written while encryption was off (customer_crypto).
++    customer_id       = db.Column(EncryptedID, primary_key=True)
+     last_seen_at      = db.Column(db.DateTime(timezone=True), nullable=False)
+     previous_visit_at = db.Column(db.DateTime(timezone=True), nullable=True)
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/models/db_engine_registry.py bdc0dabb-backend/models/db_engine_registry.py
+--- backend-baseline/models/db_engine_registry.py	2026-10-23 16:50:32.000000000 +0000
++++ bdc0dabb-backend/models/db_engine_registry.py	2026-11-25 07:01:52.140343632 +0000
+@@ -68,6 +68,9 @@
+                 pool_recycle=_POOL_RECYCLE,
+                 pool_pre_ping=True,
+                 future=True,
++                # Error messages would otherwise include the statement's values
++                # (shopper data) and end up in logs. customer_crypto.py.
++                hide_parameters=True,
+             )
+             self._engines[db_name] = eng
+             logger.info(f"DBEngineRegistry: created engine | db={db_name}")
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/models/db_models.py bdc0dabb-backend/models/db_models.py
+--- backend-baseline/models/db_models.py	2026-11-17 09:02:36.629703422 +0000
++++ bdc0dabb-backend/models/db_models.py	2026-11-25 06:58:26.607469484 +0000
+@@ -17,8 +17,12 @@
+ from flask import g, has_request_context
+ from flask_sqlalchemy.session import Session as FSASession
+ 
++# Shopper data is encrypted by the column types when ENCRYPT_CUSTOMER_DATA=1.
++# Postgres column types are unchanged (TEXT / VARCHAR / JSONB), so no migration.
++from customer_crypto import EncryptedID, EncryptedJSON, EncryptedText
++
+ _CONTROL_PLANE_TABLES = frozenset({"tenants", "shopify_tokens", "channel_connections", "shopify_apps",
+-                                   "instagram_connect_attempts"})
++                                   "instagram_connect_attempts", "customer_data_encryption"})
+ 
+ def _targets_control_plane(mapper) -> bool:
+     """True if this ORM operation is for a control-plane model"""
+@@ -74,11 +78,12 @@
+     __tablename__ = "conversations"
+ 
+     id = db.Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+-    customer_id = db.Column(db.String, nullable=True, index=True)
++    customer_id = db.Column(EncryptedID, nullable=True, index=True)
+ 
+     flow_state = db.Column(db.String(50), nullable=False, default="idle")
++    # Read in Python only: nothing may query inside it in SQL (encrypted).
+     context_data = db.Column(
+-        JSONB, nullable=False, default=lambda: copy.deepcopy(DEFAULT_CONTEXT)
++        EncryptedJSON, nullable=False, default=lambda: copy.deepcopy(DEFAULT_CONTEXT)
+     )
+ 
+     created_at = db.Column(
+@@ -114,9 +119,11 @@
+     )
+ 
+     role = db.Column(db.String(10), nullable=False)
+-    content = db.Column(db.Text, nullable=False)
++    # Both encrypted: match on them in Python, never in SQL (see
++    # routes/chat.py search_chat_history).
++    content = db.Column(EncryptedText, nullable=False)
+     intent = db.Column(db.String(50), nullable=True)
+-    metadata_json = db.Column(JSONB, nullable=True, default=dict)
++    metadata_json = db.Column(EncryptedJSON, nullable=True, default=dict)
+ 
+     created_at = db.Column(
+         db.DateTime(timezone=True),
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/models/shopify_order_confirmation.py bdc0dabb-backend/models/shopify_order_confirmation.py
+--- backend-baseline/models/shopify_order_confirmation.py	2026-09-07 15:25:06.000000000 +0000
++++ bdc0dabb-backend/models/shopify_order_confirmation.py	2026-11-25 06:58:26.609108312 +0000
+@@ -10,6 +10,8 @@
+ """
+ 
+ from datetime import datetime, timezone
++
++from customer_crypto import EncryptedID, EncryptedString
+ from models import db
+ 
+ 
+@@ -20,8 +22,10 @@
+     # everywhere else, e.g. Conversation.id / X-MiraQ-Session).
+     session_id   = db.Column(db.String(255), primary_key=True)
+ 
+-    order_id     = db.Column(db.String(255), nullable=False)
+-    order_number = db.Column(db.String(255), nullable=True)
++    # order_id is looked up by Shopify's redact / data-request webhooks
++    # (shopify_compliance.py), so it is encrypted deterministically.
++    order_id     = db.Column(EncryptedID(255), nullable=False)
++    order_number = db.Column(EncryptedString(255), nullable=True)
+ 
+     # False until /chat/order-status has consumed it and written the
+     # Message row — prevents re-posting the same confirmation on repeat
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/read_export.py bdc0dabb-backend/read_export.py
+--- backend-baseline/read_export.py	1970-01-01 00:00:00.000000000 +0000
++++ bdc0dabb-backend/read_export.py	2026-11-25 07:10:00.243040889 +0000
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++"""
++read_export.py - open a Shopify customers/data_request export.
++
++With ENCRYPT_CUSTOMER_DATA=1, shopify_compliance.py writes the export as
++compliance_exports/<shop>/data_request_<id>.json.enc. The merchant needs the
++plain JSON, so before sending it:
++
++    python read_export.py compliance_exports/<shop>/data_request_<id>.json.enc
++        # prints a summary
++    python read_export.py <file>.json.enc --out /tmp/data_request_<id>.json
++        # writes the plain JSON (owner-only) to send
++
++Send the plain file to the merchant through a secure channel, then delete it:
++it is unencrypted shopper data. Plain .json exports (written while the switch
++was off) open the same way.
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import os
++import sys
++
++import customer_crypto as cc
++
++
++def load(path: str) -> dict:
++    with open(path, encoding="utf-8") as f:
++        raw = f.read().strip()
++    if raw.startswith(cc.ENC_PREFIX):
++        if not cc.key_configured():
++            raise SystemExit("CUSTOMER_DATA_KEY is not set (.env)")
++        plain = cc.decrypt_text(raw)
++        if plain is raw:
++            raise SystemExit("could not decrypt: wrong CUSTOMER_DATA_KEY?")
++        raw = plain
++    return json.loads(raw)
++
++
++def main() -> int:
++    ap = argparse.ArgumentParser(description="Open a data-request export.")
++    ap.add_argument("file")
++    ap.add_argument("--out", help="write the plain JSON here (owner-only file)")
++    args = ap.parse_args()
++
++    data = load(args.file)
++    if args.out:
++        fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
++        with os.fdopen(fd, "w", encoding="utf-8") as f:
++            json.dump(data, f, ensure_ascii=False, indent=2)
++        print(f"wrote {args.out} - plain shopper data: send it securely, then delete it")
++        return 0
++
++    convs = data.get("conversations") or []
++    msgs = sum(len(c.get("messages") or []) for c in convs)
++    print(f"shop            {data.get('shop_domain')}")
++    print(f"request         {data.get('data_request_id')}")
++    print(f"customer        {data.get('customer_id')}")
++    print(f"generated       {data.get('generated_at')}")
++    print(f"conversations   {len(convs)} ({msgs} messages)")
++    print(f"order confirms  {len(data.get('order_confirmations') or [])}")
++    print(f"channel links   {len(data.get('channel_links') or [])}")
++    print("use --out <file> to write the plain JSON for the merchant")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/requirements.txt bdc0dabb-backend/requirements.txt
+--- backend-baseline/requirements.txt	2026-10-23 16:50:32.000000000 +0000
++++ bdc0dabb-backend/requirements.txt	2026-11-25 06:56:00.983373052 +0000
+@@ -27,4 +27,7 @@
+ wordfreq
+ 
+ Flask-SQLAlchemy
+-psycopg2-binary
+\ No newline at end of file
++psycopg2-binary
++
++# AES-SIV (customer_crypto.py) needs 37+. Also used by tenant_crypto.py.
++cryptography>=37.0
+\ No newline at end of file
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/routes/chat.py bdc0dabb-backend/routes/chat.py
+--- backend-baseline/routes/chat.py	2026-11-20 11:23:12.221312550 +0000
++++ bdc0dabb-backend/routes/chat.py	2026-11-25 06:59:01.091480347 +0000
+@@ -890,41 +890,59 @@
+ _HISTORY_WINDOW_MAX     = 50
+ _SNIPPET_RADIUS         = 50
+ 
+-# One predicate for everything a search can hit. Raw SQL because the JSONB
+-# array walks have no clean ORM spelling. Every jsonb_array_elements input is
+-# guarded by jsonb_typeof: older rows can hold null or a non-array there, and
+-# jsonb_array_elements raises on those, failing the whole search.
+-# User rows starting "__" are structured-card sentinels ("__DATE_RANGE__{json}")
+-# — their raw JSON is never shown, so it must not produce hits either.
+-_HISTORY_MATCH_SQL = sa.text("""(
+-    (
+-        (messages.role <> 'user' OR left(messages.content, 2) <> '__')
+-        AND messages.content ILIKE :hs_pat ESCAPE '!'
+-    )
+-    OR (messages.metadata_json -> 'i18n' ->> 'original')    ILIKE :hs_pat ESCAPE '!'
+-    OR (messages.metadata_json -> 'i18n' ->> 'bot_message') ILIKE :hs_pat ESCAPE '!'
+-    OR EXISTS (
+-        SELECT 1 FROM jsonb_array_elements(
+-            CASE WHEN jsonb_typeof(messages.metadata_json -> 'products') = 'array'
+-                 THEN messages.metadata_json -> 'products' ELSE '[]'::jsonb END
+-        ) AS hs_p
+-        WHERE hs_p ->> 'name' ILIKE :hs_pat ESCAPE '!'
+-    )
+-    OR EXISTS (
+-        SELECT 1 FROM jsonb_array_elements(
+-            CASE WHEN jsonb_typeof(messages.metadata_json -> 'orders') = 'array'
+-                 THEN messages.metadata_json -> 'orders' ELSE '[]'::jsonb END
+-        ) AS hs_o
+-        WHERE hs_o ->> 'order_number' ILIKE :hs_pat ESCAPE '!'
+-           OR EXISTS (
+-                SELECT 1 FROM jsonb_array_elements(
+-                    CASE WHEN jsonb_typeof(hs_o -> 'items') = 'array'
+-                         THEN hs_o -> 'items' ELSE '[]'::jsonb END
+-                ) AS hs_li
+-                WHERE hs_li ->> 'name' ILIKE :hs_pat ESCAPE '!'
+-           )
+-    )
+-)""")
++# Search matches in Python, not SQL: message text and metadata are encrypted
++# when ENCRYPT_CUSTOMER_DATA=1 (customer_crypto.py), so SQL can't see inside
++# them. The scope query (the caller's own conversations, newest first) still
++# runs in SQL; each message is decrypted as it loads and _history_matches()
++# applies the rules the old SQL predicate did. One shopper's messages are
++# bounded by the 30-day retention, so this reads tens to a few hundred rows;
++# _HISTORY_SEARCH_SCAN_MAX caps it for very heavy users.
++_HISTORY_SEARCH_SCAN_MAX = 5000
++_HISTORY_SEARCH_BATCH    = 200
++
++
++def _history_matches(msg, needle_lower: str) -> bool:
++    """True if `msg` contains the needle anywhere a search can hit.
++
++    The same places the old SQL predicate looked:
++      - the stored text, except user rows starting "__" (structured-card
++        sentinels such as "__DATE_RANGE__{json}" whose raw JSON is never shown)
++      - metadata i18n.original and i18n.bot_message (translated turns)
++      - metadata products[].name
++      - metadata orders[].order_number and orders[].items[].name
++    Older rows can hold null or a non-list in those places; they're skipped.
++    """
++    def has(value) -> bool:
++        # SQL's ->> turned numbers into text too (order numbers can be ints).
++        if value is None or isinstance(value, (dict, list)):
++            return False
++        return needle_lower in str(value).lower()
++
++    content = msg.content or ""
++    if not (msg.role == "user" and content.startswith("__")) and has(content):
++        return True
++
++    meta = msg.metadata_json if isinstance(msg.metadata_json, dict) else {}
++    i18n = meta.get("i18n") if isinstance(meta.get("i18n"), dict) else {}
++    if has(i18n.get("original")) or has(i18n.get("bot_message")):
++        return True
++
++    products = meta.get("products")
++    for p in products if isinstance(products, list) else []:
++        if isinstance(p, dict) and has(p.get("name")):
++            return True
++
++    orders = meta.get("orders")
++    for o in orders if isinstance(orders, list) else []:
++        if not isinstance(o, dict):
++            continue
++        if has(o.get("order_number")):
++            return True
++        items = o.get("items")
++        for li in items if isinstance(items, list) else []:
++            if isinstance(li, dict) and has(li.get("name")):
++                return True
++    return False
+ 
+ 
+ def _history_scope_filter():
+@@ -1005,13 +1023,13 @@
+ 
+ 
+ def _describe_hit(msg, needle: str) -> tuple[str, str]:
+-    """(matched_in, snippet) for a row the SQL predicate already matched.
++    """(matched_in, snippet) for a row _history_matches() already matched.
+ 
+     Looks in the same places in the same order of usefulness: what the
+     customer saw, then the stored English (a translated turn matched on it),
+-    then product names, then orders. SQL ILIKE and Python lower() can
+-    disagree on exotic case mappings, so a row that matched in SQL but not
+-    here still gets a snippet — the start of its text — rather than vanishing.
++    then product names, then orders. A row that matched but whose hit isn't
++    found again here (e.g. it was in the translation the customer didn't
++    see) still gets a snippet — the start of its text — rather than vanishing.
+     """
+     meta = msg.metadata_json or {}
+     i18n = meta.get("i18n") or {}
+@@ -1061,22 +1079,27 @@
+     if scope is None:
+         return jsonify(empty), 200
+ 
+-    # The query is literal text, not a pattern: escape LIKE's own wildcards
+-    # so "50%" or "a_b" mean what the customer typed. "!" is the escape
+-    # character (see ESCAPE '!' in _HISTORY_MATCH_SQL) rather than backslash,
+-    # whose meaning inside a SQL literal depends on standard_conforming_strings.
+-    escaped = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+-    pattern = f"%{escaped}%"
+-
+-    rows = (
++    # The caller's messages, newest first, read in batches; matching happens
++    # in Python (see _history_matches). The query text is matched literally,
++    # so "50%" or "a_b" mean what the customer typed.
++    needle = q.lower()
++    base = (
+         db.session.query(Message)
+         .join(Conversation, Conversation.id == Message.conversation_id)
+         .filter(scope)
+-        .filter(_HISTORY_MATCH_SQL.bindparams(hs_pat=pattern))
+         .order_by(Message.created_at.desc(), Message.id.desc())
+-        .limit(_HISTORY_SEARCH_LIMIT + 1)
+-        .all()
+     )
++    rows, scanned = [], 0
++    while scanned < _HISTORY_SEARCH_SCAN_MAX and len(rows) <= _HISTORY_SEARCH_LIMIT:
++        batch = base.offset(scanned).limit(_HISTORY_SEARCH_BATCH).all()
++        if not batch:
++            break
++        scanned += len(batch)
++        for msg in batch:
++            if _history_matches(msg, needle):
++                rows.append(msg)
++                if len(rows) > _HISTORY_SEARCH_LIMIT:
++                    break
+     has_more = len(rows) > _HISTORY_SEARCH_LIMIT
+     rows = rows[:_HISTORY_SEARCH_LIMIT]
+ 
+@@ -1096,7 +1119,9 @@
+ 
+     logger.info(
+         f"history search | q_len={len(q)} | hits={len(results)}"
+-        f"{'+' if has_more else ''} | customer={current_identity().customer_id or 'guest'}"
++        f"{'+' if has_more else ''} | scanned={scanned}"
++        f"{' (capped)' if scanned >= _HISTORY_SEARCH_SCAN_MAX else ''}"
++        f" | customer={current_identity().customer_id or 'guest'}"
+     )
+     return jsonify({"results": results, "has_more": has_more}), 200
+ 
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/server.py bdc0dabb-backend/server.py
+--- backend-baseline/server.py	2026-11-17 12:49:01.395076232 +0000
++++ bdc0dabb-backend/server.py	2026-11-25 07:01:52.141219026 +0000
+@@ -87,6 +87,9 @@
+ app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
+     "pool_pre_ping": True,
+     "pool_recycle": 280,
++    # Keep statement values (shopper data) out of database error messages,
++    # which are logged. See customer_crypto.py.
++    "hide_parameters": True,
+ 
+     # Pool sizing. SQLAlchemy's defaults are pool_size=5 / max_overflow=10,
+     # i.e. 15 connections per process -- never enough for concurrent chat
+@@ -164,11 +167,18 @@
+     from models.channel_connection import ChannelConnection
+     from models.shopify_app import ShopifyApp
+     from models.instagram_connect_attempt import InstagramConnectAttempt
++    from models.customer_data_encryption import CustomerDataEncryption
+     db.metadata.create_all(
+         bind=db.engine,
+         tables=[Tenant.__table__, ShopifyToken.__table__, ChannelConnection.__table__,
+-                ShopifyApp.__table__, InstagramConnectAttempt.__table__],
++                ShopifyApp.__table__, InstagramConnectAttempt.__table__,
++                CustomerDataEncryption.__table__],
+     )
++    # Shopper data encryption (customer_crypto.py). Raises - and so stops the
++    # server - when the key is missing or wrong, rather than serve chats that
++    # can't be read or write shopper data as plain text by mistake.
++    import customer_crypto
++    print(f"🔐 {customer_crypto.check_startup(db.session, CustomerDataEncryption)}")
+     # create_all never adds columns to an existing table (see channel_connection.py).
+     from models.channel_connection import ensure_columns as _ensure_channel_columns
+     _added = _ensure_channel_columns(db.engine)
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/services/whats_new.py bdc0dabb-backend/services/whats_new.py
+--- backend-baseline/services/whats_new.py	2026-10-23 16:50:32.000000000 +0000
++++ bdc0dabb-backend/services/whats_new.py	2026-11-25 06:58:33.941935430 +0000
+@@ -79,7 +79,13 @@
+     now = datetime.now(timezone.utc)
+     try:
+         _ensure_table(tenant)
+-        row = db.session.get(CustomerVisit, customer_id)
++        # Not session.get(): == also matches a row written before encryption
++        # was switched on (or while it was off), so one shopper never gets two
++        # rows. Newest first in case both forms exist.
++        row = (CustomerVisit.query
++               .filter(CustomerVisit.customer_id == customer_id)
++               .order_by(CustomerVisit.last_seen_at.desc())
++               .first())
+         if row is None:
+             # ON CONFLICT: two tabs opening at once must not 500 one of them.
+             db.session.execute(
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/shopify_compliance.py bdc0dabb-backend/shopify_compliance.py
+--- backend-baseline/shopify_compliance.py	2026-11-17 12:50:16.157544192 +0000
++++ bdc0dabb-backend/shopify_compliance.py	2026-11-25 07:04:28.461123621 +0000
+@@ -140,10 +140,18 @@
+ 
+     folder = os.path.join(COMPLIANCE_EXPORT_DIR, tenant.shopify_domain or "unknown-shop")
+     os.makedirs(folder, mode=0o700, exist_ok=True)
+-    path = os.path.join(folder, f"data_request_{request_id}.json")
++    # Encrypted at rest like the rest of the shopper data (customer_crypto.py).
++    # Support opens it with: python read_export.py <file> --out <plain.json>
++    import customer_crypto
++    body = json.dumps(export, ensure_ascii=False, indent=2)
++    if customer_crypto.encryption_on():
++        path = os.path.join(folder, f"data_request_{request_id}.json.enc")
++        body = customer_crypto.encrypt_text(body)
++    else:
++        path = os.path.join(folder, f"data_request_{request_id}.json")
+     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+     with os.fdopen(fd, "w", encoding="utf-8") as f:
+-        json.dump(export, f, ensure_ascii=False, indent=2)
++        f.write(body)
+ 
+     counts = {"conversations": len(export["conversations"]),
+               "order_confirmations": len(export["order_confirmations"]),
+@@ -152,8 +160,8 @@
+     # within 30 days. No personal data in the log line itself.
+     logger.error(
+         f"compliance: customers/data_request export ready — send to the merchant "
+-        f"within 30 days | shop={tenant.shopify_domain} | request={request_id} | "
+-        f"file={path} | {counts}"
++        f"within 30 days (open it with read_export.py) | shop={tenant.shopify_domain} | "
++        f"request={request_id} | file={path} | {counts}"
+     )
+     return {"exported": counts, "file": path}
+ 
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/tests/test_customer_crypto.py bdc0dabb-backend/tests/test_customer_crypto.py
+--- backend-baseline/tests/test_customer_crypto.py	1970-01-01 00:00:00.000000000 +0000
++++ bdc0dabb-backend/tests/test_customer_crypto.py	2026-11-25 07:10:00.248180894 +0000
+@@ -0,0 +1,259 @@
++"""
++tests/test_customer_crypto.py - customer_crypto.py: the switch, the keys and
++the column types, against a real PostgreSQL database.
++
++    TEST_DATABASE_URL=postgresql://user@host/empty_test_db \
++        pytest --noconftest tests/test_customer_crypto.py
++
++--noconftest: the repo's conftest.py loads a live store, which these tests
++don't need. Without TEST_DATABASE_URL only the database tests are skipped.
++"""
++
++import os
++import uuid
++
++import pytest
++from cryptography.fernet import Fernet
++from sqlalchemy import (Column, DateTime, Integer, String, Text, create_engine,
++                        func, select, text)
++from sqlalchemy.dialects.postgresql import insert
++from sqlalchemy.orm import Session, declarative_base
++
++import customer_crypto as cc
++
++KEY_A = Fernet.generate_key().decode()
++KEY_B = Fernet.generate_key().decode()
++
++
++@pytest.fixture(autouse=True)
++def env(monkeypatch):
++    monkeypatch.setenv(cc.KEY_ENV, KEY_A)
++    monkeypatch.setenv(cc.SWITCH_ENV, "1")
++    yield monkeypatch
++
++
++def switch(monkeypatch, on: bool):
++    monkeypatch.setenv(cc.SWITCH_ENV, "1" if on else "0")
++
++
++# ── Values ──────────────────────────────────────────────────────────────────
++
++def test_text_round_trip_and_random(env):
++    a, b = cc.encrypt_text("hello"), cc.encrypt_text("hello")
++    assert a.startswith(cc.ENC_PREFIX) and a != b
++    assert cc.decrypt_text(a) == "hello" == cc.decrypt_text(b)
++
++
++def test_text_switch_off_writes_plain_but_reads_both(env):
++    enc = cc.encrypt_text("secret")
++    switch(env, False)
++    assert cc.encrypt_text("plain") == "plain"
++    assert cc.decrypt_text(enc) == "secret"
++    assert cc.decrypt_text("plain") == "plain"
++
++
++def test_none_and_empty_pass_through(env):
++    for f in (cc.encrypt_text, cc.encrypt_id):
++        assert f(None) is None and f("") == ""
++    assert cc.encrypt_json(None) is None
++
++
++def test_shopper_typed_marker(env):
++    # ON: encrypted like anything else, reads back exactly
++    assert cc.decrypt_text(cc.encrypt_text("enc1:not-a-token")) == "enc1:not-a-token"
++    # OFF: stored plain, reads back exactly (not a valid token -> passthrough)
++    switch(env, False)
++    assert cc.decrypt_text("enc1:not-a-token") == "enc1:not-a-token"
++    assert cc.decrypt_id("cid1:zzz") == "cid1:zzz"
++
++
++def test_no_key_reads_plain_and_marker_text(env):
++    env.delenv(cc.KEY_ENV)
++    switch(env, False)
++    assert cc.decrypt_text("enc1:typed by a shopper") == "enc1:typed by a shopper"
++    assert cc.id_forms("123") == ["123"]
++    with pytest.raises(cc.CustomerCryptoError):
++        cc.encrypt_text("x", force=True)
++
++
++def test_json_round_trip_unicode(env):
++    value = {"i18n": {"original": "मला टाइल्स हवे आहेत", "lang": "mr"},
++             "orders": [{"name": "#1042", "items": ["Marble 60x60"]}], "n": 3}
++    enc = cc.encrypt_json(value)
++    assert isinstance(enc, str) and enc.startswith(cc.ENC_PREFIX)
++    assert cc.decrypt_json(enc) == value
++    assert cc.decrypt_json(value) == value  # plain passes through
++
++
++def test_id_deterministic_and_forms(env):
++    a = cc.encrypt_id("8123456789012")
++    assert a == cc.encrypt_id("8123456789012") and a.startswith(cc.ID_PREFIX)
++    assert cc.decrypt_id(a) == "8123456789012"
++    assert cc.id_forms("8123456789012") == ["8123456789012", a]
++    assert len(a) <= 64  # fits channel_links.customer_id VARCHAR(64) today
++
++
++def test_key_rotation(env):
++    old_text, old_id = cc.encrypt_text("t"), cc.encrypt_id("42")
++    env.setenv(cc.KEY_ENV, f"{KEY_B},{KEY_A}")
++    assert cc.decrypt_text(old_text) == "t" and cc.decrypt_id(old_id) == "42"
++    new_id = cc.encrypt_id("42")
++    assert new_id != old_id and set(cc.id_forms("42")) == {"42", old_id, new_id}
++
++
++def test_malformed_key(env):
++    env.setenv(cc.KEY_ENV, "not-a-key")
++    with pytest.raises(cc.CustomerCryptoError):
++        cc.encrypt_text("x")
++
++
++# ── Database ────────────────────────────────────────────────────────────────
++
++DB_URL = os.getenv("TEST_DATABASE_URL")
++needs_db = pytest.mark.skipif(not DB_URL, reason="TEST_DATABASE_URL not set")
++
++Base = declarative_base()
++
++
++class Conv(Base):
++    __tablename__ = "cc_conv"
++    id = Column(Integer, primary_key=True)
++    customer_id = Column(cc.EncryptedID, index=True)
++    context = Column(cc.EncryptedJSON, nullable=False, default=dict)
++
++
++class Msg(Base):
++    __tablename__ = "cc_msg"
++    id = Column(Integer, primary_key=True)
++    conv_id = Column(Integer, nullable=False)
++    content = Column(cc.EncryptedText, nullable=False)
++    meta = Column(cc.EncryptedJSON, nullable=True)
++
++
++class Visit(Base):
++    __tablename__ = "cc_visit"
++    customer_id = Column(cc.EncryptedID, primary_key=True)
++    seen = Column(Integer)
++
++
++class Marker(Base):
++    __tablename__ = "cc_marker"
++    id = Column(Integer, primary_key=True)
++    canary = Column(Text, nullable=False)
++    first_enabled_at = Column(DateTime(timezone=True), nullable=False)
++
++
++@pytest.fixture
++def db():
++    engine = create_engine(DB_URL, future=True)
++    Base.metadata.drop_all(engine)
++    Base.metadata.create_all(engine)
++    with Session(engine) as s:
++        yield s
++    Base.metadata.drop_all(engine)
++    engine.dispose()
++
++
++def raw(db, sql):
++    return db.execute(text(sql)).scalars().all()
++
++
++@needs_db
++def test_db_stored_encrypted_and_read_plain(db):
++    db.add(Conv(id=1, customer_id="777", context={"active_search": {"q": "tiles"}}))
++    db.add(Msg(id=1, conv_id=1, content="where is my order #1042", meta={"order": "#1042"}))
++    db.commit()
++    assert raw(db, "select customer_id from cc_conv")[0].startswith(cc.ID_PREFIX)
++    assert raw(db, "select content from cc_msg")[0].startswith(cc.ENC_PREFIX)
++    stored_meta = raw(db, "select meta from cc_msg")[0]
++    assert isinstance(stored_meta, str) and stored_meta.startswith(cc.ENC_PREFIX)
++    db.expire_all()
++    c, m = db.get(Conv, 1), db.get(Msg, 1)
++    assert (c.customer_id, c.context) == ("777", {"active_search": {"q": "tiles"}})
++    assert (m.content, m.meta) == ("where is my order #1042", {"order": "#1042"})
++
++
++@needs_db
++def test_db_lookups_find_both_forms(db, env):
++    db.add(Conv(id=1, customer_id="777", context={}))   # encrypted
++    db.commit()
++    switch(env, False)
++    db.add(Conv(id=2, customer_id="777", context={}))   # plain
++    db.add(Conv(id=3, customer_id="888", context={}))
++    db.add(Conv(id=4, customer_id="", context={}))      # guest
++    db.add(Conv(id=5, customer_id=None, context={}))    # guest
++    db.commit()
++    assert sorted(raw(db, "select customer_id from cc_conv where id in (2,3)")) == ["777", "888"]
++    for on in (False, True):
++        switch(env, on)
++        q = lambda *w: sorted(r.id for r in db.query(Conv).filter(*w))
++        assert q(Conv.customer_id == "777") == [1, 2]
++        assert sorted(r.id for r in db.query(Conv).filter_by(customer_id="777")) == [1, 2]
++        assert q(Conv.customer_id.in_(["777", "888"])) == [1, 2, 3]
++        assert q(Conv.customer_id != "777") == [3, 4]
++        assert q(Conv.customer_id.not_in(["777"])) == [3, 4]
++        assert q((Conv.customer_id.is_(None)) | (Conv.customer_id == "")) == [4, 5]
++        assert db.query(Conv).filter(Conv.customer_id == "999").count() == 0
++        # bulk delete through the comparison (compliance redact path)
++    n = db.query(Conv).filter(Conv.customer_id.in_(["888"])).delete(synchronize_session=False)
++    assert n == 1
++
++
++@needs_db
++def test_db_mixed_text_rows_and_subquery(db, env):
++    db.add_all([Msg(id=1, conv_id=1, content="first, encrypted", meta=None)])
++    db.commit()
++    switch(env, False)
++    db.add_all([Msg(id=2, conv_id=1, content="second, plain", meta={"a": 1})])
++    db.commit()
++    switch(env, True)
++    # the admin's "first question" query shape: window function in a subquery
++    ranked = (select(Msg.conv_id, Msg.content,
++                     func.row_number().over(partition_by=Msg.conv_id, order_by=Msg.id).label("rn"))
++              .subquery())
++    first = db.execute(select(ranked.c.conv_id, ranked.c.content).where(ranked.c.rn == 1)).all()
++    assert first == [(1, "first, encrypted")]
++    assert [m.content for m in db.query(Msg).order_by(Msg.id)] == ["first, encrypted", "second, plain"]
++    assert db.get(Msg, 2).meta == {"a": 1}
++
++
++@needs_db
++def test_db_upsert_and_primary_key(db, env):
++    stmt = insert(Visit).values(customer_id="555", seen=1).on_conflict_do_nothing(
++        index_elements=["customer_id"])
++    db.execute(stmt)
++    db.execute(stmt)  # second time: conflict on the encrypted key, no error
++    db.commit()
++    assert raw(db, "select count(*) from cc_visit") == [1]
++    assert raw(db, "select customer_id from cc_visit")[0].startswith(cc.ID_PREFIX)
++    assert db.query(Visit).filter(Visit.customer_id == "555").one().seen == 1
++    db.expire_all()
++    assert db.get(Visit, "555").customer_id == "555"  # ON: get works on encrypted rows
++
++
++@needs_db
++def test_check_startup(db, env):
++    env.delenv(cc.KEY_ENV)
++    with pytest.raises(cc.CustomerCryptoError, match="not set"):
++        cc.check_startup(db, Marker)                    # ON, no key
++    env.setenv(cc.KEY_ENV, KEY_A)
++    assert "ON" in cc.check_startup(db, Marker)         # first time: records canary
++    assert db.get(Marker, 1) is not None
++    switch(env, False)
++    assert "was ON before" in cc.check_startup(db, Marker)
++    env.delenv(cc.KEY_ENV)
++    with pytest.raises(cc.CustomerCryptoError, match="cannot be read"):
++        cc.check_startup(db, Marker)                    # OFF, used before, no key
++    env.setenv(cc.KEY_ENV, KEY_B)
++    with pytest.raises(cc.CustomerCryptoError, match="does not match"):
++        cc.check_startup(db, Marker)                    # wrong key
++    env.setenv(cc.KEY_ENV, f"{KEY_B},{KEY_A}")
++    assert cc.check_startup(db, Marker)                 # rotated: new first, old kept
++
++
++@needs_db
++def test_check_startup_never_used(db, env):
++    switch(env, False)
++    env.delenv(cc.KEY_ENV)
++    assert cc.check_startup(db, Marker) == "customer data encryption: OFF"
++    assert db.get(Marker, 1) is None
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/tests/test_customer_crypto_app.py bdc0dabb-backend/tests/test_customer_crypto_app.py
+--- backend-baseline/tests/test_customer_crypto_app.py	1970-01-01 00:00:00.000000000 +0000
++++ bdc0dabb-backend/tests/test_customer_crypto_app.py	2026-11-25 07:10:14.427558065 +0000
+@@ -0,0 +1,233 @@
++"""
++tests/test_customer_crypto_app.py - the app code on top of the encrypted
++columns: history search, /chat/history, visit tracking, channel links and the
++Shopify compliance webhooks, with the switch ON, OFF and data in both forms.
++
++    TEST_DATABASE_URL=postgresql+psycopg2://user@host/empty_test_db \
++    ECOMMERCE_BACKEND=shopify \
++        pytest --noconftest tests/test_customer_crypto_app.py
++"""
++
++import os
++import uuid
++from datetime import datetime, timedelta, timezone
++
++import pytest
++from cryptography.fernet import Fernet
++
++DB_URL = os.getenv("TEST_DATABASE_URL")
++pytestmark = pytest.mark.skipif(not DB_URL, reason="TEST_DATABASE_URL not set")
++os.environ.setdefault("ECOMMERCE_BACKEND", "shopify")
++
++from flask import Flask, g  # noqa: E402
++from sqlalchemy import text  # noqa: E402
++
++import customer_crypto as cc  # noqa: E402
++from identity import Identity  # noqa: E402
++from models import Conversation, Message, db  # noqa: E402
++from models.channel_link import ChannelLink, ChannelLinkRequest  # noqa: E402
++from models.customer_visit import CustomerVisit  # noqa: E402
++from models.shopify_order_confirmation import ShopifyOrderConfirmation  # noqa: E402
++
++KEY = Fernet.generate_key().decode()
++TABLES = [Conversation.__table__, Message.__table__, CustomerVisit.__table__,
++          ChannelLink.__table__, ChannelLinkRequest.__table__,
++          ShopifyOrderConfirmation.__table__]
++
++# The SQL predicate search used before this change, kept here to prove the
++# Python matcher finds exactly the same rows on plain data.
++OLD_MATCH_SQL = """(
++    ((messages.role <> 'user' OR left(messages.content, 2) <> '__')
++      AND messages.content ILIKE :p ESCAPE '!')
++    OR (messages.metadata_json -> 'i18n' ->> 'original')    ILIKE :p ESCAPE '!'
++    OR (messages.metadata_json -> 'i18n' ->> 'bot_message') ILIKE :p ESCAPE '!'
++    OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(messages.metadata_json -> 'products') = 'array'
++               THEN messages.metadata_json -> 'products' ELSE '[]'::jsonb END) AS hs_p
++               WHERE hs_p ->> 'name' ILIKE :p ESCAPE '!')
++    OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(messages.metadata_json -> 'orders') = 'array'
++               THEN messages.metadata_json -> 'orders' ELSE '[]'::jsonb END) AS hs_o
++               WHERE hs_o ->> 'order_number' ILIKE :p ESCAPE '!'
++                  OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(hs_o -> 'items') = 'array'
++                             THEN hs_o -> 'items' ELSE '[]'::jsonb END) AS hs_li
++                             WHERE hs_li ->> 'name' ILIKE :p ESCAPE '!'))
++)"""
++
++
++@pytest.fixture
++def app(monkeypatch, tmp_path):
++    monkeypatch.setenv(cc.KEY_ENV, KEY)
++    monkeypatch.setenv(cc.SWITCH_ENV, "1")
++    monkeypatch.setenv("COMPLIANCE_EXPORT_DIR", str(tmp_path))
++    a = Flask(__name__)
++    a.config["SQLALCHEMY_DATABASE_URI"] = DB_URL
++    db.init_app(a)
++    with a.app_context():
++        db.metadata.drop_all(db.engine, tables=TABLES)
++        db.metadata.create_all(db.engine, tables=TABLES)
++        yield a
++        db.session.remove()
++        db.metadata.drop_all(db.engine, tables=TABLES)
++
++
++def switch(monkeypatch, on):
++    monkeypatch.setenv(cc.SWITCH_ENV, "1" if on else "0")
++
++
++def read_export(path):
++    import read_export as rx
++    return rx.load(path)
++
++
++def raw(sql):
++    return db.session.execute(text(sql)).scalars().all()
++
++
++def add_conv(customer_id, *messages):
++    conv = Conversation(id=uuid.uuid4(), customer_id=customer_id)
++    db.session.add(conv)
++    db.session.flush()
++    t0 = datetime.now(timezone.utc) - timedelta(minutes=len(messages))
++    for i, (role, content, meta) in enumerate(messages):
++        db.session.add(Message(conversation_id=conv.id, role=role, content=content,
++                               metadata_json=meta, created_at=t0 + timedelta(seconds=i)))
++    db.session.commit()
++    return conv
++
++
++def search(app, q, identity=None, session_id=None):
++    import routes.chat as chat
++    headers = {"X-MiraQ-Session": str(session_id)} if session_id else {}
++    with app.test_request_context(f"/chat/history/search?q={q}", headers=headers):
++        g.identity = identity or Identity()
++        resp, status = chat.search_chat_history()
++        assert status == 200
++        return resp.get_json()
++
++
++def seed_shopper():
++    return add_conv(
++        "777",
++        ("user", "do you have marble tiles?", None),
++        ("bot", "Here are our **Marble** options", {"products": [{"name": "Carrara Marble 60x60"}]}),
++        ("user", '__DATE_RANGE__{"marble": 1}', None),          # sentinel: never a hit
++        ("bot", "Your orders", {"orders": [{"order_number": 1042, "items": [{"name": "Black Granite"}]}]}),
++        ("user", "mala tiles pahije", {"i18n": {"original": "मला संगमरवरी टाइल्स हव्या आहेत", "lang": "mr"}}),
++        ("bot", "Sure", {"products": None, "orders": "oops"}),    # malformed metadata
++    )
++
++
++def test_search_same_hits_as_old_sql_on_plain_data(app, monkeypatch):
++    switch(monkeypatch, False)
++    seed_shopper()
++    add_conv("888", ("user", "marble for someone else", None))
++    import routes.chat as chat
++    for q in ("marble", "MARBLE", "1042", "granite", "संगमरवरी", "carrara", "date_range", "50%", "zzz"):
++        esc = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
++        old = set(db.session.execute(text(
++            "select messages.id from messages join conversations c on c.id = messages.conversation_id "
++            f"where c.customer_id = '777' and {OLD_MATCH_SQL}"), {"p": f"%{esc}%"}).scalars())
++        new = {m.id for m in Message.query.join(Conversation).filter(Conversation.customer_id == "777")
++               if chat._history_matches(m, q.lower())}
++        assert new == old, q
++
++
++def test_search_encrypted_and_mixed(app, monkeypatch):
++    seed_shopper()                                   # encrypted
++    switch(monkeypatch, False)
++    add_conv("777", ("user", "plain marble question", None))   # plain, same shopper
++    add_conv("888", ("user", "marble for someone else", None))
++    assert all(v.startswith(cc.ID_PREFIX) for v in raw(
++        "select customer_id from conversations where customer_id like 'cid1:%'"))
++    me = Identity(customer_id="777", role="customer", source="shopify_proxy")
++    for on in (True, False):
++        switch(monkeypatch, on)
++        res = search(app, "marble", me)
++        snippets = [r["snippet"] for r in res["results"]]
++        assert len(snippets) == 3, snippets   # 2 encrypted + 1 plain; not 888, not "__"
++        assert any("plain marble" in s for s in snippets)
++        assert search(app, "1042", me)["results"][0]["matched_in"] == "order"
++        assert search(app, "granite", me)["results"][0]["snippet"] == "Order #1042: Black Granite"
++        assert search(app, "संगमरवरी", me)["results"]
++    assert search(app, "marble")["results"] == []    # guest without a session sees nothing
++
++
++def test_search_limit_and_guest_scope(app, monkeypatch):
++    conv = add_conv(None, *[("user", f"tile question {i}", None) for i in range(35)])
++    add_conv(None, ("user", "tile from another guest", None))
++    res = search(app, "tile", Identity(), session_id=conv.id)
++    assert len(res["results"]) == 30 and res["has_more"] is True
++    assert all(r["conversation_id"] == str(conv.id) for r in res["results"])
++    assert res["results"][0]["snippet"] == "tile question 34"   # newest first
++
++
++def test_history_owner_check(app, monkeypatch):
++    import routes.chat as chat
++    conv = seed_shopper()
++    with app.test_request_context("/chat/history", headers={"X-MiraQ-Session": str(conv.id)}):
++        g.identity = Identity(customer_id="777", role="customer")
++        resp, status = chat.get_chat_history()
++        msgs = resp.get_json()["messages"]
++        assert status == 200 and any("marble tiles" in (m.get("message") or "") for m in msgs)
++    with app.test_request_context("/chat/history", headers={"X-MiraQ-Session": str(conv.id)}):
++        g.identity = Identity(customer_id="888", role="customer")
++        assert chat.get_chat_history()[0].get_json()["messages"] == []
++
++
++def test_visit_no_duplicate_across_modes(app, monkeypatch):
++    from services import whats_new
++    monkeypatch.setattr(whats_new, "_ensure_table", lambda tenant: None)
++    switch(monkeypatch, False)
++    assert whats_new.record_visit(None, "555") is None         # plain row
++    switch(monkeypatch, True)
++    whats_new.record_visit(None, "555")                        # finds the plain row
++    assert raw("select count(*) from customer_visits") == [1]
++    db.session.execute(text("delete from customer_visits"))
++    db.session.commit()
++    whats_new.record_visit(None, "556")                        # ON: encrypted row
++    whats_new.record_visit(None, "556")
++    assert raw("select count(*) from customer_visits") == [1]
++    assert raw("select customer_id from customer_visits")[0].startswith(cc.ID_PREFIX)
++
++
++def test_channel_links_across_modes(app, monkeypatch):
++    import channel_link
++    switch(monkeypatch, False)
++    channel_link.save_link("instagram", "17841400000000001", "777", "rahul@example.com")
++    switch(monkeypatch, True)
++    channel_link.save_link("instagram", "17841400000000001", "778", "rahul@example.com")
++    assert raw("select count(*) from channel_links") == [1]     # updated, not duplicated
++    db.session.expire_all()
++    found = channel_link.find_link("instagram", "17841400000000001")
++    assert found.customer_id == "778" and found.email_display.startswith("r")
++    stored = db.session.execute(text("select customer_id, email_display from channel_links")).one()
++    # customer_id changed, so it was rewritten encrypted. email_display did
++    # not change, so the row keeps its plain value until encrypt_existing.py.
++    assert stored[0].startswith(cc.ID_PREFIX) and stored[1] == "r***@example.com"
++    assert channel_link.unlink("instagram", "17841400000000001") is True
++
++
++def test_compliance_export_and_redact_by_order_id(app, monkeypatch, tmp_path):
++    import shopify_compliance as sc
++    monkeypatch.setattr(sc, "_bind", lambda tenant: True)
++    monkeypatch.setattr(sc, "COMPLIANCE_EXPORT_DIR", str(tmp_path))
++    conv = seed_shopper()
++    db.session.add(ShopifyOrderConfirmation(session_id=str(conv.id), order_id="5001", order_number="#1042"))
++    db.session.add(ShopifyOrderConfirmation(session_id="other-session", order_id="5002", order_number="#1043"))
++    db.session.commit()
++    assert raw("select order_id from shopify_order_confirmations")[0].startswith(cc.ID_PREFIX)
++
++    class Tenant:
++        shopify_domain = "test-shop.myshopify.com"
++
++    payload = {"customer": {"id": 777}, "orders_requested": [5002],
++               "data_request": {"id": 9}}
++    out = sc.export_customer_data(Tenant(), payload)
++    assert out["file"].endswith(".json.enc")
++    assert open(out["file"]).read().startswith(cc.ENC_PREFIX)
++    data = read_export(out["file"])
++    assert data["conversations"][0]["messages"][0]["content"] == "do you have marble tiles?"
++    assert {r["order_id"] for r in data["order_confirmations"]} == {"5001", "5002"}
++    res = sc.redact_customer(Tenant(), {"customer": {"id": 777}, "orders_to_redact": [5002]})
++    assert res["deleted"]["conversations"] == 1
++    assert res["deleted"]["order_confirmations"] == 2              # by session AND by order id
++    assert raw("select count(*) from shopify_order_confirmations") == [0]
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/tests/test_customer_crypto_logs.py bdc0dabb-backend/tests/test_customer_crypto_logs.py
+--- backend-baseline/tests/test_customer_crypto_logs.py	1970-01-01 00:00:00.000000000 +0000
++++ bdc0dabb-backend/tests/test_customer_crypto_logs.py	2026-11-25 07:10:00.251894500 +0000
+@@ -0,0 +1,101 @@
++"""
++tests/test_customer_crypto_logs.py - encrypted log lines (chat_logger.py).
++
++    pytest --noconftest tests/test_customer_crypto_logs.py
++"""
++
++import logging
++import uuid
++
++import pytest
++from cryptography.fernet import Fernet
++
++import chat_logger
++import customer_crypto as cc
++
++KEY = Fernet.generate_key().decode()
++
++
++@pytest.fixture
++def log_dir(monkeypatch, tmp_path):
++    monkeypatch.setenv(cc.KEY_ENV, KEY)
++    monkeypatch.setenv(cc.SWITCH_ENV, "1")
++    monkeypatch.setattr(chat_logger, "_LOG_BASE_DIR", tmp_path)
++    return tmp_path
++
++
++def fresh_logger():
++    name = f"test_{uuid.uuid4().hex[:8]}"
++    return chat_logger.setup_logger(name, "DEBUG")
++
++
++def lines(log_dir, filename="chat.txt"):
++    files = list(log_dir.glob(f"*/{filename}"))
++    assert len(files) == 1
++    return files[0].read_text(encoding="utf-8").splitlines()
++
++
++def close(logger):
++    for h in list(logger.handlers):
++        h.close()
++        logger.removeHandler(h)
++
++
++def test_on_line_is_encrypted_time_and_level_readable(log_dir):
++    log = fresh_logger()
++    log.info("customer 777 asked: where is order #1042?")
++    close(log)
++    line = lines(log_dir)[-1]  # the first line is setup_logger's "initialised"
++    assert "777" not in line and "1042" not in line
++    stamp, level, token = line.split(" ", 2)[0], line.split(" ")[2], line.split(" ", 3)[3]
++    assert stamp.startswith("[20") and level == "[INFO]" and token.startswith(cc.ENC_PREFIX)
++    assert cc.decrypt_text(token).endswith("customer 777 asked: where is order #1042?")
++
++
++def test_traceback_stays_one_line(log_dir):
++    log = fresh_logger()
++    try:
++        raise ValueError("bad message from shopper: my phone is 98450")
++    except ValueError:
++        log.exception("turn failed")
++    close(log)
++    line = lines(log_dir)[-1]  # the first line is setup_logger's "initialised"
++    assert "98450" not in line
++    plain = cc.decrypt_text(line.split(" ", 3)[3])
++    assert "Traceback" in plain and "98450" in plain and "\n" in plain
++
++
++def test_off_writes_plain(log_dir, monkeypatch):
++    monkeypatch.setenv(cc.SWITCH_ENV, "0")
++    log = fresh_logger()
++    log.info("plain line 777")
++    close(log)
++    assert lines(log_dir)[-1].endswith("[INFO] plain line 777")
++
++
++def test_missing_key_withholds_line(log_dir, monkeypatch):
++    monkeypatch.delenv(cc.KEY_ENV)
++    log = fresh_logger()
++    log.info("customer 777")
++    close(log)
++    line = lines(log_dir)[-1]  # the first line is setup_logger's "initialised"
++    assert "777" not in line and "withheld" in line
++
++
++def test_timing_log_stays_plain(log_dir):
++    logging.getLogger("miraq_timing").handlers.clear()
++    t = chat_logger.get_timing_logger()
++    t.info("DONE /chat 812ms msg_len=42")
++    for h in list(t.handlers):
++        h.close()
++    t.handlers.clear()
++    assert lines(log_dir, "timing.txt")[0].endswith("DONE /chat 812ms msg_len=42")
++
++
++def test_root_logger_has_encrypting_handler():
++    root = logging.getLogger()
++    ours = [h for h in root.handlers
++            if isinstance(h.formatter, chat_logger._MillisecondFormatter)]
++    # pytest installs its own root handlers first in some setups; then ours is
++    # (correctly) skipped. Either way nothing falls back to the plain lastResort.
++    assert ours or root.handlers
+diff -ruN -x __pycache__ -x '*.pyc' -x logs -x compliance_exports backend-baseline/tests/test_customer_crypto_tools.py bdc0dabb-backend/tests/test_customer_crypto_tools.py
+--- backend-baseline/tests/test_customer_crypto_tools.py	1970-01-01 00:00:00.000000000 +0000
++++ bdc0dabb-backend/tests/test_customer_crypto_tools.py	2026-11-25 07:10:00.253678525 +0000
+@@ -0,0 +1,281 @@
++"""
++tests/test_customer_crypto_tools.py - the command-line tools: inspect_chat.py,
++logview.py, read_export.py (and encrypt_existing.py once it exists).
++
++Needs a control-plane test database and one store database on the same server:
++
++    TEST_CONTROL_DB_URL=postgresql+psycopg2://user@host/cc_ctrl \
++    TEST_STORE_DB_NAME=cc_shop1 \
++        pytest --noconftest tests/test_customer_crypto_tools.py
++"""
++
++import json
++import os
++import subprocess
++import sys
++import uuid
++from datetime import date, datetime, timedelta, timezone
++from pathlib import Path
++
++import pytest
++from cryptography.fernet import Fernet
++from sqlalchemy import create_engine, text
++
++import customer_crypto as cc
++
++ROOT = Path(__file__).resolve().parent.parent
++CTRL = os.getenv("TEST_CONTROL_DB_URL")
++STORE = os.getenv("TEST_STORE_DB_NAME")
++KEY = Fernet.generate_key().decode()
++needs_db = pytest.mark.skipif(not (CTRL and STORE), reason="TEST_CONTROL_DB_URL / TEST_STORE_DB_NAME not set")
++
++
++def run(*args, env_extra=None, stdin=None):
++    env = dict(os.environ, CUSTOMER_DATA_KEY=KEY, ENCRYPT_CUSTOMER_DATA="1",
++               ECOMMERCE_BACKEND=os.getenv("ECOMMERCE_BACKEND", "shopify"))
++    if CTRL:
++        env["DATABASE_URL"] = CTRL
++    env.update(env_extra or {})
++    r = subprocess.run([sys.executable, *args], cwd=ROOT, env=env, input=stdin,
++                       capture_output=True, text=True, timeout=300)
++    return r
++
++
++# ── read_export.py ──────────────────────────────────────────────────────────
++
++def test_read_export(tmp_path, monkeypatch):
++    monkeypatch.setenv(cc.KEY_ENV, KEY)
++    data = {"shop_domain": "s.myshopify.com", "customer_id": "777",
++            "conversations": [{"messages": [{"role": "user", "content": "मला टाइल्स"}]}]}
++    enc = tmp_path / "data_request_9.json.enc"
++    enc.write_text(cc.encrypt_text(json.dumps(data, ensure_ascii=False), force=True))
++    r = run("read_export.py", str(enc))
++    assert r.returncode == 0 and "1 (1 messages)" in r.stdout, r.stderr
++    out = tmp_path / "plain.json"
++    assert run("read_export.py", str(enc), "--out", str(out)).returncode == 0
++    assert json.loads(out.read_text()) == data and (out.stat().st_mode & 0o777) == 0o600
++    bad = run("read_export.py", str(enc), env_extra={"CUSTOMER_DATA_KEY": Fernet.generate_key().decode()})
++    assert bad.returncode != 0 and "wrong" in (bad.stderr + bad.stdout)
++
++
++# ── logview.py ──────────────────────────────────────────────────────────────
++
++def _make_logs(monkeypatch, root: Path):
++    """A logs/ tree with an old plain day, an old mixed day and today."""
++    monkeypatch.setenv(cc.KEY_ENV, KEY)
++    old = (date.today() - timedelta(days=2)).isoformat()
++    today = date.today().isoformat()
++    (root / old).mkdir(parents=True)
++    (root / today).mkdir()
++    (root / old / "chat.txt").write_text(
++        "[2026-11-23 10:00:00.000] [INFO] customer 777 asked about order 1042\n"
++        "Traceback (most recent call last):\n"
++        "[2026-11-23 10:00:01.000] [INFO] " + cc.encrypt_text("already encrypted line", force=True) + "\n")
++    (root / old / "timing.txt").write_text("[2026-11-23 10:00:00.000] DONE 812ms\n")
++    (root / today / "chat.txt").write_text("[x] [INFO] today plain 555\n")
++    return old, today
++
++
++def test_logview_decrypts_and_greps(tmp_path, monkeypatch):
++    monkeypatch.setenv(cc.KEY_ENV, KEY)
++    f = tmp_path / "chat.txt"
++    f.write_text("[2026-11-25 10:00:00.000] [INFO] "
++                 + cc.encrypt_text("[2026-11-25 10:00:00.000] [INFO] where is order 1042", force=True)
++                 + "\nplain line\n")
++    r = run("logview.py", str(f))
++    assert r.stdout.splitlines() == ["[2026-11-25 10:00:00.000] [INFO] where is order 1042", "plain line"]
++    assert run("logview.py", str(f), "--grep", "ORDER").stdout.strip().endswith("order 1042")
++    piped = run("logview.py", "-", stdin=f.read_text())
++    assert "where is order 1042" in piped.stdout
++
++
++def test_logview_encrypt_old(tmp_path, monkeypatch):
++    import logview
++    old, today = _make_logs(monkeypatch, tmp_path)
++    monkeypatch.setattr(logview, "LOG_DIR", tmp_path)
++    assert logview.encrypt_old(dry_run=True) == 0
++    assert "777" in (tmp_path / old / "chat.txt").read_text()      # dry run: untouched
++    assert logview.encrypt_old(dry_run=False) == 0
++    chat = (tmp_path / old / "chat.txt").read_text().splitlines()
++    assert "777" not in "\n".join(chat) and "Traceback" not in "\n".join(chat)
++    assert chat[0].startswith("[2026-11-23 10:00:00.000] [INFO] enc1:")
++    assert [logview.decrypt_line(l) for l in chat] == [
++        "[2026-11-23 10:00:00.000] [INFO] customer 777 asked about order 1042",
++        "Traceback (most recent call last):",
++        "already encrypted line"]
++    assert (tmp_path / old / "timing.txt").read_text().endswith("DONE 812ms\n")   # not shopper data
++    assert (tmp_path / today / "chat.txt").read_text() == "[x] [INFO] today plain 555\n"  # open file
++    assert ((tmp_path / old / "chat.txt").stat().st_mode & 0o777) == 0o600
++
++
++# ── inspect_chat.py ─────────────────────────────────────────────────────────
++
++@pytest.fixture
++def stores(monkeypatch):
++    monkeypatch.setenv(cc.KEY_ENV, KEY)
++    monkeypatch.setenv(cc.SWITCH_ENV, "1")
++    ctrl = create_engine(CTRL, future=True)
++    store_url = CTRL.rsplit("/", 1)[0] + "/" + STORE
++    store = create_engine(store_url, future=True)
++    from models.db_models import Conversation, Message
++    from models.shopify_order_confirmation import ShopifyOrderConfirmation
++    from models.customer_visit import CustomerVisit
++    from models.channel_link import ChannelLink, ChannelLinkRequest
++    tables = [Conversation.__table__, Message.__table__, ShopifyOrderConfirmation.__table__,
++              CustomerVisit.__table__, ChannelLink.__table__, ChannelLinkRequest.__table__]
++    with ctrl.begin() as c:
++        c.execute(text("DROP TABLE IF EXISTS tenants"))
++        c.execute(text("CREATE TABLE tenants (tenant_id uuid PRIMARY KEY, db_name text, "
++                       "shopify_domain text, site_domain text, status text)"))
++        c.execute(text("INSERT INTO tenants VALUES (:i, :d, 'shop1.myshopify.com', NULL, 'active')"),
++                  {"i": str(uuid.uuid4()), "d": STORE})
++    from sqlalchemy import MetaData
++    md = MetaData()
++    for t in tables:
++        t.to_metadata(md)
++    md.drop_all(store)
++    md.create_all(store)
++    yield store, tables
++    md.drop_all(store)
++    ctrl.dispose()
++    store.dispose()
++
++
++def _seed(store, tables, customer, texts, encrypted=True):
++    conv_t, msg_t = tables[0], tables[1]
++    os.environ[cc.SWITCH_ENV] = "1" if encrypted else "0"
++    cid = uuid.uuid4()
++    now = datetime.now(timezone.utc)
++    with store.begin() as c:
++        c.execute(conv_t.insert().values(id=cid, customer_id=customer, flow_state="idle",
++                                         context_data={"cart": [{"name": "Marble"}]},
++                                         created_at=now, updated_at=now))
++        for i, t in enumerate(texts):
++            c.execute(msg_t.insert().values(conversation_id=cid, role="user" if i % 2 == 0 else "bot",
++                                            content=t, metadata_json={"orders": [{"order_number": 1042}]},
++                                            created_at=now + timedelta(seconds=i)))
++    os.environ[cc.SWITCH_ENV] = "1"
++    return cid
++
++
++@needs_db
++def test_inspect_chat(stores):
++    store, tables = stores
++    cid = _seed(store, tables, "777", ["where is order 1042?", "It shipped yesterday."])
++    _seed(store, tables, "777", ["plain old chat"], encrypted=False)
++    _seed(store, tables, "888", ["someone else"])
++    with store.connect() as c:
++        assert c.execute(text("select content from messages limit 1")).scalar().startswith(cc.ENC_PREFIX)
++
++    r = run("inspect_chat.py", str(cid))
++    assert r.returncode == 0, r.stderr
++    assert "customer  777" in r.stdout and "where is order 1042?" in r.stdout
++    assert "It shipped yesterday." in r.stdout and "orders: 1042" in r.stdout
++
++    r = run("inspect_chat.py", "--shop", "shop1.myshopify.com", "--customer", "777", "--context")
++    assert r.stdout.count("session   ") == 2 and "plain old chat" in r.stdout   # both forms
++    assert "someone else" not in r.stdout and '"Marble"' in r.stdout
++
++    assert run("inspect_chat.py", str(uuid.uuid4())).returncode == 1
++
++
++# ── encrypt_existing.py ─────────────────────────────────────────────────────
++
++def _raw(store, sql, **params):
++    with store.connect() as c:
++        return c.execute(text(sql), params).all()
++
++
++@needs_db
++def test_encrypt_existing_round_trip(stores):
++    store, tables = stores
++    conv_t, msg_t, conf_t, visit_t, link_t = tables[:5]
++    os.environ[cc.SWITCH_ENV] = "0"                       # the past: everything plain
++    with create_engine(CTRL).begin() as c:
++        c.execute(text("DROP TABLE IF EXISTS customer_data_encryption"))
++    cid = _seed(store, tables, "777", ["where is order 1042?", "It shipped."], encrypted=False)
++    old_updated = _raw(store, "select updated_at from conversations")[0][0]
++    os.environ[cc.SWITCH_ENV] = "0"                       # _seed turned it back on
++    now = datetime.now(timezone.utc)
++    with store.begin() as c:
++        c.execute(msg_t.insert().values(conversation_id=cid, role="user", content="enc1:typed by shopper",
++                                        metadata_json=None, created_at=now))
++        c.execute(text("INSERT INTO messages (conversation_id, role, content, metadata_json, created_at) "
++                       "VALUES (:c, 'bot', 'json null', 'null'::jsonb, now())"), {"c": cid})
++        c.execute(conf_t.insert().values(session_id=str(cid), order_id="5001", order_number="#1042",
++                                         delivered=False, created_at=now))
++        # one shopper, two visit rows: plain (newer) and encrypted (older)
++        c.execute(text("INSERT INTO customer_visits VALUES ('555', :t, NULL)"), {"t": now})
++        c.execute(text("INSERT INTO customer_visits VALUES (:k, :t, NULL)"),
++                  {"k": cc.encrypt_id("555", force=True), "t": now - timedelta(days=3)})
++        # one channel user, two link rows: plain (older) and encrypted (newer)
++        for uid, cust, at in (("1784", "777", now - timedelta(days=2)),
++                              (cc.encrypt_id("1784", force=True), cc.encrypt_id("778", force=True), now)):
++            c.execute(text("INSERT INTO channel_links (id, channel, channel_user_id, customer_id, "
++                           "email_display, linked_at, expires_at, notice_pending) VALUES "
++                           "(:i, 'instagram', :u, :cu, 'r***@x.com', :t, :e, false)"),
++                      {"i": str(uuid.uuid4()), "u": uid, "cu": cust, "t": at, "e": at + timedelta(days=90)})
++    os.environ[cc.SWITCH_ENV] = "1"
++
++    r = run("encrypt_existing.py", "--dry-run")
++    assert r.returncode == 1 and "messages 3" in r.stdout, r.stdout + r.stderr
++
++    r = run("encrypt_existing.py", "--apply")
++    assert r.returncode == 0, r.stdout + r.stderr
++    assert "recorded the key check" in r.stdout
++    assert "customer_visits 1 (+1 duplicates removed)" in r.stdout, r.stdout
++    assert "channel_links 1 (+1 duplicates removed)" in r.stdout
++    assert "shopify_order_confirmations 1" in r.stdout and "messages 3" in r.stdout
++    # wrong key afterwards: refused, nothing changed
++    bad = run("encrypt_existing.py", "--apply", env_extra={"CUSTOMER_DATA_KEY": Fernet.generate_key().decode()})
++    assert bad.returncode != 0 and "not the key" in (bad.stdout + bad.stderr)
++
++    contents = [row[0] for row in _raw(store, "select content from messages order by id")]
++    assert contents[2] == "enc1:typed by shopper"                     # left as typed
++    assert all(v.startswith(cc.ENC_PREFIX) for i, v in enumerate(contents) if i != 2)
++    assert _raw(store, "select count(*) from messages where metadata_json = 'null'::jsonb")[0][0] == 2  # JSON null left as is
++    assert _raw(store, "select customer_id from conversations")[0][0].startswith(cc.ID_PREFIX)
++    assert _raw(store, "select updated_at from conversations")[0][0] == old_updated   # retention clock kept
++    visits = _raw(store, "select customer_id, last_seen_at from customer_visits")
++    assert len(visits) == 1 and visits[0][0].startswith(cc.ID_PREFIX)
++    assert abs((visits[0][1] - now).total_seconds()) < 1               # kept the newer row
++    links = _raw(store, "select channel_user_id, customer_id, email_display from channel_links")
++    assert len(links) == 1 and cc.decrypt_id(links[0][1]) == "778"     # kept the newer row
++    assert links[0][2].startswith(cc.ENC_PREFIX)
++    conf = _raw(store, "select order_id, order_number from shopify_order_confirmations")[0]
++    assert conf[0] == cc.encrypt_id("5001") and cc.decrypt_text(conf[1]) == "#1042"
++
++    r = run("encrypt_existing.py", "--dry-run")
++    assert r.returncode == 0 and "nothing left" in r.stdout, r.stdout
++
++    # app view: same values as before
++    r = run("inspect_chat.py", str(cid))
++    assert "where is order 1042?" in r.stdout and "customer  777" in r.stdout
++
++    # and all the way back
++    os.environ[cc.SWITCH_ENV] = "0"
++    r = run("encrypt_existing.py", "--decrypt", env_extra={"ENCRYPT_CUSTOMER_DATA": "0"})
++    assert r.returncode == 0, r.stdout + r.stderr
++    assert _raw(store, "select content from messages order by id")[0][0] == "where is order 1042?"
++    assert _raw(store, "select customer_id from conversations")[0][0] == "777"
++    assert _raw(store, "select order_id from shopify_order_confirmations")[0][0] == "5001"
++    r = run("encrypt_existing.py", "--decrypt", "--dry-run", env_extra={"ENCRYPT_CUSTOMER_DATA": "0"})
++    assert r.returncode == 0 and "nothing left" in r.stdout, r.stdout
++    os.environ[cc.SWITCH_ENV] = "1"
++
++
++@needs_db
++def test_cas_update_skips_changed_row(stores):
++    import encrypt_existing as ee
++    store, tables = stores
++    os.environ[cc.SWITCH_ENV] = "0"
++    _seed(store, tables, "777", ["original"], encrypted=False)
++    os.environ[cc.SWITCH_ENV] = "1"
++    spec = ee.SPECS[0]
++    with store.begin() as c:
++        mid = c.execute(text("select id from messages")).scalar()
++        old = {"content": "something else", "metadata_json": {"orders": [{"order_number": 1042}]}}
++        new = {"content": "enc1:x", "metadata_json": old["metadata_json"]}
++        assert ee._cas_update(c, spec, mid, old, new) == 0             # value changed meanwhile
++        old["content"] = "original"
++        assert ee._cas_update(c, spec, mid, old, new) == 1

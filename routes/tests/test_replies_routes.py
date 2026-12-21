@@ -2,7 +2,8 @@
 Tests for the Bot replies admin routes: the Shopify app's
 GET/POST /shopify/admin/replies (routes/shopify_admin.py) and the WordPress
 plugin's signed GET/POST /webhooks/woocommerce/<license_id>/replies
-(routes/webhook_routes.py). The rules themselves are tested in
+(routes/webhook_routes.py), and both sides' CSV download and check
+(reply_csv.py, tested in tests/test_reply_csv.py). The rules themselves are tested in
 tests/test_reply_texts.py.
 
     ECOMMERCE_BACKEND=woocommerce python -m pytest -q --noconftest routes/tests/test_replies_routes.py
@@ -110,10 +111,10 @@ def plugin(tenant, monkeypatch):
 
     c = app.test_client()
 
-    def call(method, purpose, body=b""):
+    def call(method, purpose, body=b"", path="replies"):
         headers = {"X-MiraQ-License-Id": "L1", "Content-Type": "application/json"}
         headers.update(site_key.sign_request(key, purpose, body))
-        return c.open("/webhooks/woocommerce/L1/replies", method=method, data=body, headers=headers)
+        return c.open("/webhooks/woocommerce/L1/" + path, method=method, data=body, headers=headers)
 
     call.commits = commits
     return call
@@ -146,3 +147,53 @@ def test_plugin_needs_the_right_signature(plugin):
     # Signed for another purpose: refused.
     r = plugin("POST", "replies-list", json.dumps({"replies": {}}).encode())
     assert r.status_code == 401
+
+
+# ── CSV ──────────────────────────────────────────────────────────────────────
+
+def _csv_with(content: str, label: str, text: str) -> bytes:
+    import csv
+    import io
+    rows = list(csv.reader(io.StringIO(content.lstrip("\ufeff"), newline="")))
+    for r in rows:
+        if r[0] == label:
+            r[2] = text
+    out = io.StringIO()
+    csv.writer(out, lineterminator="\r\n").writerows(rows)
+    return out.getvalue().encode("utf-8-sig")
+
+
+def test_shopify_csv_download_and_check_saves_nothing(shopify, tenant):
+    r = shopify.get("/shopify/admin/replies/csv")
+    body = r.get_json()
+    assert r.status_code == 200 and body["filename"] == "miraq-bot-replies.csv"
+    data = _csv_with(body["content"], reply_texts.get_message("cart.show").label, "Your basket:")
+    r = shopify.post("/shopify/admin/replies/csv-check",
+                     json={"content_b64": base64.b64encode(data).decode()})
+    assert r.status_code == 200 and r.get_json()["texts"] == {"cart.show": "Your basket:"}
+    assert shopify.commits == [] and tenant.features == {"handoff": {"enabled": False}}
+
+
+def test_shopify_csv_check_refuses_a_wrong_file(shopify):
+    data = base64.b64encode(b"a,b\n1,2\n").decode()
+    r = shopify.post("/shopify/admin/replies/csv-check", json={"content_b64": data})
+    assert r.status_code == 400 and "bot replies file" in r.get_json()["error"]
+    assert shopify.post("/shopify/admin/replies/csv-check", json={"content_b64": "%%%"}).status_code == 400
+    assert shopify.post("/shopify/admin/replies/csv-check", json={}).status_code == 400
+
+
+def test_plugin_csv_download_and_check(plugin, tenant):
+    r = plugin("GET", "replies-csv", path="replies-csv")
+    assert r.status_code == 200
+    data = _csv_with(r.get_json()["content"], reply_texts.get_message("cart.added").label, "Added.")
+    body = json.dumps({"content_b64": base64.b64encode(data).decode()}).encode()
+    r = plugin("POST", "replies-csv-check", body, path="replies-csv-check")
+    result = r.get_json()
+    assert r.status_code == 200 and "cart.added" in result["errors"] and len(result["problems"]) == 1
+    assert plugin.commits == [] and "replies" not in tenant.features
+
+
+def test_plugin_csv_needs_its_own_signature(plugin):
+    assert plugin("GET", "replies-list", path="replies-csv").status_code == 401
+    body = json.dumps({"content_b64": ""}).encode()
+    assert plugin("POST", "replies-save", body, path="replies-csv-check").status_code == 401

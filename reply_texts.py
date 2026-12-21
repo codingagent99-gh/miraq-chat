@@ -309,16 +309,40 @@ _m('flow.enter_quantity', 'Cancel & steps', 'Waiting for a quantity', 'all',
    'Please enter a quantity (e.g. **5**)')
 _m('flow.exit_hint', 'Cancel & steps', 'How to leave a step', 'all',
    '{question}.\n\nSay **Cancel** to exit and start a new search.')
+_m('flow.hint_variant', 'Cancel & steps', 'Step hint: pick a variant', 'all',
+   'Please select a variant from the options above')
+_m('flow.hint_cart_confirm', 'Cancel & steps', 'Step hint: yes or no to add to cart', 'all',
+   'Please reply **Yes** to add to cart or **No** to skip')
+_m('flow.hint_bulk_product', 'Cancel & steps', 'Step hint: enter a product name', 'all',
+   'Please enter a product name')
+_m('flow.hint_bulk_quantity', 'Cancel & steps', 'Step hint: enter a quantity (bulk order)', 'all',
+   'Please enter a quantity')
+_m('flow.hint_bulk_lines', 'Cancel & steps', 'Step hint: enter order lines', 'all',
+   'Please enter your order lines')
+_m('flow.hint_default', 'Cancel & steps', 'Step hint: any other step', 'all',
+   'Please complete the current step')
 _m('flow.recap_add', 'Cancel & steps', 'Recap: add to cart?', 'all',
    '**Add {item} ×{quantity} to your cart?**')
 _m('flow.recap_add_hint', 'Cancel & steps', 'Recap: how to search instead', 'all',
    'Looking for something else? Tap **No thanks** first, then type your search.')
+_m('flow.recap_intro', 'Cancel & steps', 'Recap: opening line', 'all',
+   "Just to recap, I'm still waiting for one answer before we move on:")
+_m('flow.recap_tap_yes', 'Cancel & steps', 'Recap: how to say yes', 'all',
+   '• Tap **Yes, add it** to add it to your cart')
+_m('flow.recap_tap_no', 'Cancel & steps', 'Recap: how to say no', 'all',
+   '• Tap **No thanks** to skip it')
 _m('flow.recap_order_number', 'Cancel & steps', 'Recap: still need an order number', 'all',
    'Please give the order number (e.g. **#12345**), or say **my last order**.')
 _m('flow.recap_waiting', 'Cancel & steps', 'Recap: still waiting for an answer', 'all',
    "Just to recap, I'm still waiting for one answer before we move on.")
 _m('flow.recap_asked', 'Cancel & steps', 'Recap: what was asked', 'all',
    'I asked {question}.')
+_m('flow.question_quantity', 'Cancel & steps', 'Recap question: how many', 'all',
+   "how many of {item} you'd like")
+_m('flow.question_option', 'Cancel & steps', 'Recap question: which option', 'all',
+   "which option of {item} you'd like")
+_m('flow.question_reorder', 'Cancel & steps', 'Recap question: which order to reorder', 'all',
+   "which order you'd like to reorder")
 _m('flow.recap_cancel_hint', 'Cancel & steps', 'Recap: how to cancel', 'all',
    'Want to do something else instead? Tap **Cancel** to stop this step, then type your new request.')
 _m('flow.ask_product', 'Cancel & steps', "Ask what product they're looking for", 'all',
@@ -339,6 +363,8 @@ _m('search.perfect_match_for', 'Search & products', 'One exact match, with searc
    'I found the perfect match for {search}! 🎯')
 _m('search.perfect_match', 'Search & products', 'One exact match', 'all',
    'I found the perfect match! 🎯')
+_m('search.found_for_some', 'Search & products', 'Intro when only some named products were found', 'all',
+   "Here's what I found for {search}:")
 _m('search.found_one', 'Search & products', 'Found one product', 'all',
    'Found **{product}** 🎯')
 _m('search.results_for_category', 'Search & products', 'Results for a category', 'all',
@@ -363,6 +389,8 @@ _m('search.categories_count', 'Search & products', 'Category list with count', '
    'Here are our **{count}** product categories! 📂')
 _m('search.categories', 'Search & products', 'Category list', 'all',
    'Here are our product categories! 📂')
+_m('search.catalog_intro', 'Search & products', 'Intro above categories and tags', 'all',
+   "Here's our catalog — browse by category or tag:")
 _m('search.missing_named', 'Search & products', 'Named products not available', 'all',
    '{products} {is_are} not available right now.')
 _m('search.no_results', 'Search & products', 'No products match', 'all',
@@ -379,6 +407,8 @@ _m('search.no_match_with_filters', 'Search & products', 'New filter + current fi
    "I don't see any products matching {new_filter} along with your current filters ({current_filters}).")
 _m('search.no_match_filter', 'Search & products', 'New filter matches nothing', 'all',
    "I don't see any products matching {new_filter}.")
+_m('search.suggestion_results', 'Search & products', 'Results for a suggested filter', 'all',
+   'Here are results for **{filter}**:')
 _m('search.suggestion_none', 'Search & products', 'Suggested filter also has nothing', 'all',
    'No products found for **{filter}** either. Try a different filter.')
 _m('search.no_match_filters_labeled', 'Search & products', 'No products for these filters', 'all',
@@ -421,7 +451,7 @@ _m('sale.on_sale', 'Search & products', 'On sale', 'all',
    'Yes! 🏷️ **{product}** is currently on sale at {currency}{price}.')
 _m('sale.not_on_sale', 'Search & products', 'Not on sale', 'all',
    "No, **{product}** isn't currently on sale. It's priced at {currency}{price}.")
-_m('product.out_of_stock_unavailable', 'Search & products', 'Product out of stock', 'all',
+_m('product.out_of_stock_unavailable', 'Search & products', 'Product out of stock and unavailable', 'all',
    'This product is currently out of stock and unavailable.')
 _m('product.out_of_stock_sorry', 'Search & products', 'Product out of stock, explore others', 'all',
    "I'm so sorry, but **{product}** is currently out of stock! 😔\n\nPlease feel free to explore our other options.")
@@ -435,12 +465,26 @@ _m('options.no_match_variations', 'Product options', 'No matching variations', '
    "I found **{product}** but couldn't find matching variations. 😕\n\nTry asking: *'What variations does {product} come in?'*")
 _m('options.no_match_variations_for', 'Product options', 'No matching variations for the chosen options', 'all',
    "I found **{product}** but couldn't find matching variations for **{options}**. 😕\n\nTry asking: *'What variations does {product} come in?'*")
+_m('options.matching_variations', 'Product options', 'Matching variations heading', 'all',
+   'Found **{count}** matching variation(s):')
 _m('options.not_retrieved', 'Product options', "Couldn't read a product's options", 'all',
    "I found **{product}** but couldn't retrieve its {options} options. Try: *'What variations does {product} come in?'*")
+_m('options.requested_available', 'Product options', 'Options asked about (heading)', 'all',
+   '**{product}** — available options:')
+_m('options.available_for', 'Product options', 'All options of a product', 'all',
+   'Here are the available options for **{product}**:')
+_m('options.requested', 'Product options', 'Options asked about', 'all',
+   'Here are the requested options for **{product}**:')
+_m('options.requested_not_found', 'Product options', 'Options asked about not found, showing all', 'all',
+   "I couldn't find those specific options, but here are all available options for **{product}**:")
+_m('options.all_available', 'Product options', 'All available options', 'all',
+   'Here are all the available options for **{product}**:')
 _m('options.which_variant', 'Product options', 'Which variant to order', 'all',
    "I'd love to order **{product}** for you! Which variant would you like? Please specify your options.")
 _m('options.choose_variant', 'Product options', 'Choose from the options', 'all',
    "I'd love to order **{product}** for you! To make sure I get the right one, please choose from the following options:")
+_m('options.exact_variant_not_found', 'Product options', 'Exact variant not found', 'all',
+   "Sorry, I couldn't find that exact variant.")
 _m('options.variant_out_of_stock_choose', 'Product options', 'Variant out of stock, pick another', 'all',
    "I'm sorry, but that specific variant is currently out of stock! 😔\n\nWould you like to choose a different finish or size?")
 _m('options.variant_out_of_stock', 'Product options', 'Variant out of stock', 'all',
@@ -460,6 +504,18 @@ _m('options.unavailable', 'Product options', 'Combination unavailable', 'all',
    'Sorry, this product is unavailable. Please choose a different combination or a different product.')
 _m('options.no_match_selection', 'Product options', 'Nothing matches the selection', 'all',
    'Sorry, no products matched your selection. Please choose a different combination or a different product.')
+_m('options.closest_one', 'Product options', 'Closest available option (one)', 'all',
+   'Closest available option:')
+_m('options.closest_many', 'Product options', 'Closest available options (several)', 'all',
+   'Closest available options:')
+_m('options.matching_one', 'Product options', "One option matching the shopper's filters", 'all',
+   'Here is the **{count}** matching {filters}:')
+_m('options.matching_many', 'Product options', "Options matching the shopper's filters", 'all',
+   'Here are the **{count}** matching {filters}:')
+_m('options.matching_other_one', 'Product options', 'One option matching the other filters', 'all',
+   'Here is the **{count}** matching your other filters:')
+_m('options.matching_other_many', 'Product options', 'Options matching the other filters', 'all',
+   'Here are the **{count}** matching your other filters:')
 _m('options.wrong_category', 'Product options', 'Product is in another category', 'all',
    "**{product}** is not available in the **{category}** category — it's part of **{categories}**.")
 _m('options.single_product', 'Product options', 'Product has no variations', 'all',
@@ -508,7 +564,7 @@ _m('cart.full_channel', 'Cart', 'Cart is full', 'channels',
    "Your cart is full ({max} different items), so I couldn't add: {items}.")
 _m('cart.too_long_channel', 'Cart', 'Too many items to open from chat', 'channels',
    "Your cart has too many different items to open from this chat. Please finish on the store's website.")
-_m('cart.added_channel', 'Cart', 'Added to cart', 'channels',
+_m('cart.added_channel', 'Cart', 'Added to cart (Instagram/WhatsApp)', 'channels',
    'Added to your cart: {items}.\nSay "view cart" or "checkout" when you\'re ready.')
 
 # ── Orders ────────────────────────────────────────────────────────────────────
@@ -528,7 +584,7 @@ _m('order_status.none_email_period', 'Orders', 'No orders for an email in a peri
    "I couldn't find any orders for **{email}** from {period}.")
 _m('order_status.none_email', 'Orders', 'No orders for an email', 'all',
    "I couldn't find any orders for **{email}**.")
-_m('order_status.none_period', 'Orders', 'No orders in a period', 'all',
+_m('order_status.none_period', 'Orders', 'No orders in a period (order status)', 'all',
    "I couldn't find any orders from {period}.")
 _m('order_status.none', 'Orders', 'No recent orders', 'all',
    "I couldn't find any recent orders on your account.")
@@ -552,7 +608,7 @@ _m('order.last_order_title', 'Orders', 'Last order heading', 'all',
    '📦 **Your Last Order** (#{order_number})')
 _m('order_history.none_period_you', 'Orders', 'You have no orders in a period', 'all',
    "📭 You don't have any orders from {period}.")
-_m('order_history.none_period', 'Orders', 'No orders in a period', 'all',
+_m('order_history.none_period', 'Orders', 'No orders in a period (order history)', 'all',
    '📭 No orders found from {period}.')
 _m('order_history.none_yet', 'Orders', 'No orders yet', 'all',
    "It looks like you haven't placed any orders yet! 🛍️\n\nBrowse our products and place your first order.")
@@ -672,10 +728,14 @@ _m('bulk.option_not_found', 'Bulk order', 'Option not in catalog', 'all',
    "I couldn't find **{option}** for **{product}** — that option isn't in the catalog. Please pick from the available options instead ({line}):")
 _m('bulk.not_together', 'Bulk order', "Options don't go together", 'all',
    "**{product}** isn't made in {options} together, so I couldn't tell which one you wanted. Pick either one below and the other list updates to what's actually available with it — options that don't pair are struck through ({line}):")
-_m('bulk.combination_unavailable', 'Bulk order', 'Combination unavailable', 'all',
+_m('bulk.combination_unavailable', 'Bulk order', 'Combination unavailable (bulk order)', 'all',
    "{options} isn't available in that combination for **{product}**. Pick the options you want below — anything that doesn't pair with your choice is struck through ({line}):")
 _m('bulk.need_option', 'Bulk order', 'One more option needed', 'all',
    '**{product}** — {options_set} is set. Just need the {missing_options} ({line}):')
+_m('bulk.option_not_found_pick', 'Bulk order', 'Option not found, pick from the list', 'all',
+   "I couldn't find {options} for **{product}** — please pick from the available options ({line}):")
+_m('bulk.select_missing', 'Bulk order', 'Pick the missing details', 'all',
+   'Please select the missing product details for **{product}** ({line}):')
 
 # ── Sign-in & account ─────────────────────────────────────────────────────────
 _m('signin.prompt_channel', 'Sign-in & account', 'Sign in to see orders', 'channels',
@@ -702,10 +762,16 @@ _m('signin.ended_channel', 'Sign-in & account', 'Sign-in has ended', 'channels',
    "Your sign-in on this chat has ended, so I couldn't load your account. Ask again, for example “show my orders”, and I'll send a new sign-in link.")
 _m('account.cant_change', 'Sign-in & account', "Can't change account details", 'all',
    "I can't change your account details from chat. You can update them yourself on the store under My Account → Addresses (billing and delivery) or My Account → Account details (name and email).")
+_m('account.cant_change_links', 'Sign-in & account', "Can't change account details (with links)", 'all',
+   "I can't change your account details from chat, but you can update them yourself in your account:\n\n- [Edit your addresses]({address_url}) — billing and delivery\n- [Edit your name and email]({account_url})")
+_m('account.on_file', 'Sign-in & account', 'Account details on file (heading)', 'all',
+   "Here's what I have on file:")
 _m('account.use_address', 'Sign-in & account', 'Use this address for shipping?', 'website',
    'I noticed an address — **{address}**. Would you like to use it for shipping?')
 
 # ── Store info ────────────────────────────────────────────────────────────────
+_m('docs.faq_says', 'Store info', 'Answer from the FAQ', 'all',
+   "Here's the answer from the store's FAQ:")
 _m('docs.store_says', 'Store info', 'Answer from a store page', 'all',
    "Here's what the store's {page} says:")
 _m('docs.says', 'Store info', 'Answer from a document', 'all',
@@ -716,6 +782,8 @@ _m('docs.menu', 'Store info', 'Page covers several topics', 'all',
    'The {page} covers several topics. Which part would you like to see?')
 _m('docs.menu_paged', 'Store info', 'Page covers many topics (paged)', 'all',
    'The {page} covers {total} topics ({first}–{last} shown). Which part would you like to see?')
+_m('docs.menu_more', 'Store info', 'More topics (next pages)', 'all',
+   'More topics in the {page} ({first}–{last} of {total}):')
 _m('docs.not_found', 'Store info', "No answer in the store's pages", 'all',
    "I couldn't find an answer to that in the store's information pages. Our team can help you with it directly.")
 _m('docs.page_or_products', 'Store info', 'Answer from page or show products?', 'all',
@@ -730,6 +798,8 @@ _m('support.resume', 'Human support', 'Back after asking for a person', 'all',
    "No problem — I'm still here. What would you like to do?")
 _m('support.transfer_channel', 'Human support', 'Transferring to the team (Instagram)', 'channels',
    'Got it, transferring you to our human support team{for_handle}. A human agent will reply to you here in this same {channel} chat shortly.')
+_m('support.more_details_channel', 'Human support', 'Support page link after the transfer', 'channels',
+   'For additional support details, you can also visit: {url}')
 
 # ── Not available on this store ───────────────────────────────────────────────
 _m('unsupported.default', 'Not available on this store', "Can't help with that yet", 'all',
@@ -758,3 +828,7 @@ _m('channel.catalog_pick', 'Instagram & WhatsApp lines', 'Under the category lis
    'Pick one below, or send a name from the list.')
 _m('channel.open_link', 'Instagram & WhatsApp lines', 'Before a link button', 'channels',
    'Tap below to open it.')
+_m('channel.best_sellers_period', 'Instagram & WhatsApp lines', 'Best sellers heading (with period)', 'channels',
+   '**Best sellers by collection ({period})**')
+_m('channel.best_sellers', 'Instagram & WhatsApp lines', 'Best sellers heading', 'channels',
+   '**Best sellers by collection**')

@@ -9,6 +9,8 @@ import type {
   StoreInfoChoices,
   InstagramAttempt,
   Replies,
+  RepliesCsv,
+  RepliesCsvCheck,
   InstagramChooseResult,
   InstagramSettings,
   WhatsAppSettings,
@@ -140,3 +142,10 @@ export const fetchReplies = () => call<Replies>("admin/replies", "GET");
 /** Save changed messages, {key: text}; "" puts one back to its default. */
 export const saveReplies = (replies: Record<string, string>) =>
   call<Replies>("admin/replies", "POST", { replies });
+
+/** The messages as a CSV file, with the store's saved texts. */
+export const fetchRepliesCsv = () => call<RepliesCsv>("admin/replies/csv", "GET");
+
+/** Read a filled-in CSV (base64). Saves nothing: returns the texts for the boxes. */
+export const checkRepliesCsv = (contentB64: string) =>
+  call<RepliesCsvCheck>("admin/replies/csv-check", "POST", { content_b64: contentB64 });

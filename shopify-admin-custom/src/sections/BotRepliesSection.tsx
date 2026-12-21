@@ -1,6 +1,6 @@
-import { memo, useEffect, useMemo, useState } from "react";
-import { ApiError, fetchReplies, saveReplies } from "../api";
-import type { Replies, ReplyMessage } from "../types";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { ApiError, checkRepliesCsv, fetchReplies, fetchRepliesCsv, saveReplies } from "../api";
+import type { Replies, RepliesCsvProblem, ReplyMessage } from "../types";
 import SaveBar from "../components/SaveBar";
 import { useLoadingBar } from "../components/loading";
 
@@ -10,6 +10,10 @@ import { useLoadingBar } from "../components/loading";
 // admin save bar, sending only the messages that changed. The checks below
 // mirror reply_texts.validate, so a mistake shows before saving; the backend
 // checks again and its messages show under the boxes.
+//
+// The same messages can be filled in as a CSV file (reply_csv.py): the
+// download has the default and the store's saved text per message; an upload
+// is read by the backend and its texts fill the boxes, to save as usual.
 
 type LoadState =
   | { kind: "loading" }
@@ -75,6 +79,27 @@ function problemWith(message: ReplyMessage, text: string, maxLength: number): st
   if (missing.length) bits.push(`Missing ${braces(missing)}.`);
   if (extra.length) bits.push(`Not available here: ${braces(extra)}.`);
   return bits.length ? bits.join(" ") : undefined;
+}
+
+/** The file's bytes as base64, without the data: URL prefix. */
+const toBase64 = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+
+/** Save text as a file through the browser's download. */
+function downloadText(filename: string, content: string) {
+  const url = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 const draftsFrom = (saved: Replies) =>
@@ -147,12 +172,57 @@ export default function BotRepliesSection() {
   const [search, setSearch] = useState("");
   const [group, setGroup] = useState(ALL_GROUPS);
   const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [fileProblems, setFileProblems] = useState<RepliesCsvProblem[]>([]);
+  const zone = useRef<HTMLElementTagNameMap["s-drop-zone"]>(null);
   useLoadingBar(state.kind === "loading");
 
   const show = (saved: Replies) => {
     setState({ kind: "ok", saved });
     setDrafts(draftsFrom(saved));
     setServerErrors({});
+    setFileProblems([]);
+  };
+
+  const download = async () => {
+    setDownloading(true);
+    try {
+      const file = await fetchRepliesCsv();
+      downloadText(file.filename, file.content);
+    } catch (err) {
+      shopify.toast.show(errorText(err), { isError: true });
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  // Read an uploaded CSV: its texts go into the boxes; saving is as usual.
+  const readFile = async (file: File | undefined) => {
+    if (!file) return;
+    if (zone.current) zone.current.files = [];
+    if (!file.name.toLowerCase().endsWith(".csv")) {
+      shopify.toast.show("Upload the CSV file downloaded from this page.", { isError: true });
+      return;
+    }
+    setReading(true);
+    try {
+      const result = await checkRepliesCsv(await toBase64(file));
+      setDrafts((d) => ({ ...d, ...result.texts }));
+      setServerErrors((e) => ({ ...e, ...result.errors }));
+      setFileProblems(result.problems);
+      if (result.changed === 0 && result.problems.length === 0) {
+        shopify.toast.show("The file has no changes.");
+      } else {
+        shopify.toast.show(
+          `${result.changed} ${result.changed === 1 ? "message" : "messages"} from the file. Check and save.`,
+        );
+      }
+    } catch (err) {
+      shopify.toast.show(errorText(err), { isError: true });
+    } finally {
+      setReading(false);
+    }
   };
 
   const load = async () => {
@@ -262,6 +332,7 @@ export default function BotRepliesSection() {
         onDiscard={() => {
           setDrafts(draftsFrom(saved));
           setServerErrors({});
+          setFileProblems([]);
         }}
       />
 
@@ -300,6 +371,47 @@ export default function BotRepliesSection() {
               : `${visible.length} of ${saved.messages.length} messages`}
             {editedCount > 0 ? ` · ${editedCount} edited` : ""}
           </s-text>
+        </s-stack>
+      </s-section>
+
+      <s-section heading="Edit in a spreadsheet">
+        <s-stack gap="base">
+          <s-paragraph>
+            Download the messages as a CSV file and open it in Excel or Google Sheets. Write your
+            text in the &ldquo;Your message&rdquo; column and leave a cell empty to keep that
+            message as it is. Upload the file, check the messages below and save. In Excel, save it
+            as &ldquo;CSV UTF-8&rdquo;.
+          </s-paragraph>
+          <s-stack direction="inline">
+            <s-button loading={downloading} disabled={downloading} onClick={() => void download()}>
+              Download CSV
+            </s-button>
+          </s-stack>
+          <s-drop-zone
+            ref={zone}
+            label="Upload CSV"
+            accept=".csv,text/csv"
+            disabled={reading || busy}
+            onInput={(event) => void readFile(event.currentTarget.files[0])}
+          />
+          {reading && <s-text color="subdued">Reading the file…</s-text>}
+          {fileProblems.length > 0 && (
+            <s-banner
+              tone="warning"
+              heading={`${fileProblems.length} ${fileProblems.length === 1 ? "row" : "rows"} in the file need a look`}
+              dismissible
+              onDismiss={() => setFileProblems([])}
+            >
+              <s-unordered-list>
+                {fileProblems.map((p, i) => (
+                  <s-list-item key={i}>
+                    Row {p.row}
+                    {p.name ? ` (${p.name})` : ""}: {p.message}
+                  </s-list-item>
+                ))}
+              </s-unordered-list>
+            </s-banner>
+          )}
         </s-stack>
       </s-section>
 

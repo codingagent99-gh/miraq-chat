@@ -269,3 +269,25 @@ export interface Replies {
   where_labels: Record<ReplyWhere, string>;
   max_length: number;
 }
+
+/** The messages as a CSV file to fill in (reply_csv.py). */
+export interface RepliesCsv {
+  filename: string;
+  content: string;
+}
+
+/** One thing to fix in an uploaded CSV, by row. */
+export interface RepliesCsvProblem {
+  row: number;
+  name: string;
+  message: string;
+}
+
+/** What an uploaded CSV changes. Nothing is saved yet. */
+export interface RepliesCsvCheck {
+  /** Texts for the boxes, {key: text}: only messages that change. */
+  texts: Record<string, string>;
+  errors: Record<string, string>;
+  problems: RepliesCsvProblem[];
+  changed: number;
+}

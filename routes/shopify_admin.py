@@ -29,6 +29,8 @@ the store and the app:
     GET  /shopify/admin/replies                 the chat's standard messages, with
                                                 this store's wording (reply_texts.py)
     POST /shopify/admin/replies                 save edited messages
+    GET  /shopify/admin/replies/csv             the messages as a CSV file (reply_csv.py)
+    POST /shopify/admin/replies/csv-check       read a filled-in CSV; saves nothing
 
 CONVERSATIONS (App Store requirement 5.1.5)
 -------------------------------------------
@@ -1177,3 +1179,49 @@ def admin_replies_save():
     logger.info(f"shopify admin: replies saved | shop={shop} changed={sorted(edits)} "
                 f"edited_total={len(reply_texts.overrides_from(tenant.features))}")
     return jsonify(reply_texts.admin_payload(tenant.features)), 200
+
+
+@shopify_admin_bp.route("/shopify/admin/replies/csv", methods=["GET"])
+def admin_replies_csv():
+    """{"filename", "content"}: the messages as a CSV file to fill in."""
+    import reply_csv
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _replies_tenant(shop)
+    if err:
+        return err
+    return jsonify({"filename": reply_csv.FILENAME, "content": reply_csv.build(tenant.features)}), 200
+
+
+@shopify_admin_bp.route("/shopify/admin/replies/csv-check", methods=["POST"])
+def admin_replies_csv_check():
+    """Body: {"content_b64"}, a filled-in CSV. Saves nothing: answers with the
+    texts to put in the page's boxes and anything to fix (reply_csv.check_upload).
+    A file that can't be used at all gets {"error"} with a 400."""
+    import base64
+    import binascii
+    import reply_csv
+    if (request.content_length or 0) > reply_csv.MAX_BYTES * 4 // 3 + 64 * 1024:
+        return jsonify({"error": "The file can be up to 1 MB."}), 413
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _replies_tenant(shop)
+    if err:
+        return err
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("content_b64"), str):
+        return jsonify({"error": "malformed payload"}), 400
+    try:
+        data = base64.b64decode(body["content_b64"], validate=True)
+    except (binascii.Error, ValueError):
+        return jsonify({"error": "malformed payload"}), 400
+    try:
+        result = reply_csv.check_upload(data, tenant.features)
+    except reply_csv.CsvError as e:
+        logger.info(f"shopify admin: replies csv refused | shop={shop} | {e}")
+        return jsonify({"error": str(e)}), 400
+    logger.info(f"shopify admin: replies csv read | shop={shop} changed={result['changed']} "
+                f"problems={len(result['problems'])}")
+    return jsonify(result), 200

@@ -81,6 +81,14 @@ POST /webhooks/woocommerce/<license_id>/replies
     The plugin keeps no copy. Signed with purposes "replies-list" and
     "replies-save".
 
+GET  /webhooks/woocommerce/<license_id>/replies-csv
+POST /webhooks/woocommerce/<license_id>/replies-csv-check
+    The same tab's CSV download, {"filename", "content"}, and reading a
+    filled-in file, body {"content_b64"}. Reading saves nothing: it answers
+    with the texts to show and anything to fix (reply_csv.check_upload), or
+    {"error"} with a 400 for a file that can't be used. Signed with purposes
+    "replies-csv" and "replies-csv-check".
+
 Catalog push (the reference's /catalog-push) is deliberately NOT here — per
 the conversion plan's D2 it is adopted only if a tenant's host WAFs
 backend-initiated WooCommerce calls; the catalog-version probe covers
@@ -513,3 +521,39 @@ def woocommerce_replies_save(license_id):
     logger.info(f"RepliesSave: saved | tenant={license_id} changed={sorted(edits)} "
                 f"edited_total={len(reply_texts.overrides_from(tenant_row.features))}")
     return jsonify(reply_texts.admin_payload(tenant_row.features)), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/replies-csv", methods=["GET"])
+def woocommerce_replies_csv(license_id):
+    tenant_row, err = _store_call(license_id, "replies-csv", "RepliesCsv")
+    if err:
+        return err
+    import reply_csv
+    return jsonify({"filename": reply_csv.FILENAME, "content": reply_csv.build(tenant_row.features)}), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/replies-csv-check", methods=["POST"])
+def woocommerce_replies_csv_check(license_id):
+    import reply_csv
+    if (request.content_length or 0) > reply_csv.MAX_BYTES * 4 // 3 + 64 * 1024:
+        return jsonify({"error": "The file can be up to 1 MB."}), 413
+    tenant_row, err = _store_call(license_id, "replies-csv-check", "RepliesCsvCheck")
+    if err:
+        return err
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("content_b64"), str):
+        return jsonify({"error": "malformed payload"}), 400
+    import base64
+    import binascii
+    try:
+        data = base64.b64decode(payload["content_b64"], validate=True)
+    except (binascii.Error, ValueError):
+        return jsonify({"error": "malformed payload"}), 400
+    try:
+        result = reply_csv.check_upload(data, tenant_row.features)
+    except reply_csv.CsvError as e:
+        logger.info(f"RepliesCsvCheck: refused | tenant={license_id} | {e}")
+        return jsonify({"error": str(e)}), 400
+    logger.info(f"RepliesCsvCheck: read | tenant={license_id} changed={result['changed']} "
+                f"problems={len(result['problems'])}")
+    return jsonify(result), 200
