@@ -3,6 +3,7 @@ import { PATHS } from "../router";
 import AppPage from "../components/AppPage";
 import Annotated from "../components/Annotated";
 import WhatsAppSection from "../sections/WhatsAppSection";
+import WhatsAppAdminsSection from "../sections/WhatsAppAdminsSection";
 
 interface Props {
   status: Status;
@@ -37,6 +38,14 @@ export default function WhatsAppChatPage({ status, ...actions }: Props) {
       >
         <WhatsAppSection whatsapp={status.whatsapp} {...actions} />
       </Annotated>
+      {status.whatsapp.connected && (
+        <Annotated
+          title="Admins"
+          description="Numbers that can export and import the reply text from WhatsApp."
+        >
+          <WhatsAppAdminsSection />
+        </Annotated>
+      )}
     </AppPage>
   );
 }

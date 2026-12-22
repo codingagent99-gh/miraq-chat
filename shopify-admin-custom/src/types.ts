@@ -291,3 +291,17 @@ export interface RepliesCsvCheck {
   problems: RepliesCsvProblem[];
   changed: number;
 }
+
+/** A WhatsApp number linked as a store admin (channel_admin.py). */
+export interface ChannelAdmin {
+  id: string;
+  channel: string;
+  /** Masked: "+9198•••••210". */
+  number: string;
+  /** Who signed in to link it. */
+  name: string;
+  linked_at: string;
+  expires_at: string;
+  /** false once the link expired (90 days); it can sign in again. */
+  active: boolean;
+}

@@ -62,6 +62,9 @@ _EXEMPT_PATHS = {
     # Sign in button in Instagram/WhatsApp, so no licence header; the store
     # comes from the state value, which also authenticates the request.
     "/channel-link/start", "/channel-link/shopify/callback", "/channel-link/done",
+    # Store admin WhatsApp link pages and the export file (routes/channel_admin.py),
+    # likewise authenticated by the state, confirm code or file token.
+    "/channel-admin/start", "/channel-admin/confirm",
     # Shopify install flow (routes/shopify_oauth.py). These run BEFORE a
     # tenant exists — the callback is what creates it — and authenticate with
     # the app-level hmac + state nonce instead.
@@ -118,7 +121,8 @@ _EXEMPT_PREFIXES = ("/static/", "/admin/translation/", "/admin/shopify-apps",
                     "/shopify/install/", "/shopify/auth/callback/",
                     "/dev/shopify/", "/instagram/", "/whatsapp/",
                     "/shopify/app-assets/", "/shopify/admin/",
-                    "/shopify/app/", "/shopify/custom-assets/")
+                    "/shopify/app/", "/shopify/custom-assets/",
+                    "/channel-admin/file/")
 
 _tenant_registry = None
 _engine_registry = None

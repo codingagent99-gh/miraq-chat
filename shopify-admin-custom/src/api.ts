@@ -11,6 +11,7 @@ import type {
   Replies,
   RepliesCsv,
   RepliesCsvCheck,
+  ChannelAdmin,
   InstagramChooseResult,
   InstagramSettings,
   WhatsAppSettings,
@@ -149,3 +150,11 @@ export const fetchRepliesCsv = () => call<RepliesCsv>("admin/replies/csv", "GET"
 /** Read a filled-in CSV (base64). Saves nothing: returns the texts for the boxes. */
 export const checkRepliesCsv = (contentB64: string) =>
   call<RepliesCsvCheck>("admin/replies/csv-check", "POST", { content_b64: contentB64 });
+
+/** WhatsApp numbers linked as store admins. */
+export const fetchChannelAdmins = () =>
+  call<{ admins: ChannelAdmin[] }>("admin/channel-admins", "GET");
+
+/** Unlink one; returns the list after. */
+export const removeChannelAdmin = (id: string) =>
+  call<{ admins: ChannelAdmin[] }>("admin/channel-admins/remove", "POST", { id });

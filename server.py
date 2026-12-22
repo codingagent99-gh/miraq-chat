@@ -38,6 +38,7 @@ import psycopg2
 from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT
 from routes.channel import channel_bp
 from routes.channel_link import channel_link_bp
+from routes.channel_admin import channel_admin_bp
 from routes.instagram_connect import instagram_connect_bp
 from routes.whatsapp_connect import whatsapp_connect_bp
 from routes.translation_admin import translation_admin_bp
@@ -200,6 +201,7 @@ app.register_blueprint(shopify_oauth_bp)
 app.register_blueprint(shopify_admin_bp)
 app.register_blueprint(channel_bp)
 app.register_blueprint(channel_link_bp)
+app.register_blueprint(channel_admin_bp)
 app.register_blueprint(instagram_connect_bp)
 app.register_blueprint(whatsapp_connect_bp)
 app.register_blueprint(translation_admin_bp)

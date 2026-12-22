@@ -31,6 +31,8 @@ the store and the app:
     POST /shopify/admin/replies                 save edited messages
     GET  /shopify/admin/replies/csv             the messages as a CSV file (reply_csv.py)
     POST /shopify/admin/replies/csv-check       read a filled-in CSV; saves nothing
+    GET  /shopify/admin/channel-admins          WhatsApp numbers linked as store admins
+    POST /shopify/admin/channel-admins/remove   unlink one, body {"id"}
 
 CONVERSATIONS (App Store requirement 5.1.5)
 -------------------------------------------
@@ -1225,3 +1227,41 @@ def admin_replies_csv_check():
     logger.info(f"shopify admin: replies csv read | shop={shop} changed={result['changed']} "
                 f"problems={len(result['problems'])}")
     return jsonify(result), 200
+
+
+# ── WhatsApp store admins (channel_admin.py) ─────────────────────────────────
+
+@shopify_admin_bp.route("/shopify/admin/channel-admins", methods=["GET"])
+def admin_channel_admins():
+    """{"admins": [{id, channel, number, name, linked_at, expires_at, active}]}."""
+    import channel_admin
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _bind_store_db(shop)
+    if err:
+        return err
+    if tenant is None:
+        return jsonify({"admins": []}), 200
+    channel_admin.ensure_tables(tenant)
+    return jsonify({"admins": channel_admin.list_admins()}), 200
+
+
+@shopify_admin_bp.route("/shopify/admin/channel-admins/remove", methods=["POST"])
+def admin_channel_admins_remove():
+    import channel_admin
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant, err = _bind_store_db(shop)
+    if err:
+        return err
+    body = request.get_json(silent=True)
+    admin_id = body.get("id") if isinstance(body, dict) else None
+    if tenant is None or not isinstance(admin_id, str):
+        return jsonify({"error": "not found"}), 404
+    channel_admin.ensure_tables(tenant)
+    if not channel_admin.remove_admin(admin_id):
+        return jsonify({"error": "not found"}), 404
+    logger.info(f"shopify admin: WhatsApp admin removed | shop={shop}")
+    return jsonify({"admins": channel_admin.list_admins()}), 200

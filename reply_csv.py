@@ -24,6 +24,10 @@ in the page's boxes and anything to fix; the admin then saves as usual
 
 A file saved without UTF-8 (Excel's plain "CSV" turns emojis into "?") is
 refused as a whole, so "?" never replaces an emoji in a saved reply.
+
+The same file can also be an Excel workbook (.xlsx): the WhatsApp admin chat
+(channel_admin.py) sends one, because WhatsApp takes .xlsx documents and
+phones edit them easily. check_upload reads either; the first sheet counts.
 """
 
 import csv
@@ -33,18 +37,26 @@ from typing import Optional
 import reply_texts
 
 FILENAME = "miraq-reply-text.csv"
+XLSX_FILENAME = "miraq-reply-text.xlsx"
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 HEADERS = ("Message name", "Default message", "Your message")
 MAX_BYTES = 1024 * 1024
 MAX_ROWS = 2000
 
-_WRONG_FILE = ("This doesn't look like the reply text file. Use the CSV from this page, "
-               "with the \u201cYour message\u201d column filled in.")
+_WRONG_FILE = ("This doesn't look like the reply text file. Use the file exported from this "
+               "page (.csv or .xlsx), with the \u201cYour message\u201d column filled in.")
 _NOT_UTF8 = ("Some characters, like emojis, were lost when this file was saved. In Excel, use "
-             "Save As and choose \u201cCSV UTF-8 (Comma delimited)\u201d, then upload it again.")
+             "Save As and choose \u201cExcel Workbook (.xlsx)\u201d or \u201cCSV UTF-8 (Comma "
+             "delimited)\u201d, then upload it again.")
 
 
 class CsvError(ValueError):
-    """The whole file is refused; the message is for the store admin."""
+    """The whole file is refused; the message is for the store admin. kind
+    ("wrong_file", "not_utf8", "empty", "too_big") lets a chat word it its own way."""
+
+    def __init__(self, message: str, kind: str = "wrong_file"):
+        super().__init__(message)
+        self.kind = kind
 
 
 def _norm(text) -> str:
@@ -65,13 +77,88 @@ def build(features: Optional[dict]) -> str:
     return "\ufeff" + out.getvalue()
 
 
+def build_xlsx(features: Optional[dict]) -> bytes:
+    """The same file as an Excel workbook: one sheet, header row in bold,
+    texts kept as text (a reply starting with "=" is not a formula)."""
+    from openpyxl import Workbook
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    from openpyxl.styles import Alignment, Font
+
+    edited = reply_texts.overrides_from(features)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Reply text"
+    ws.append(list(HEADERS))
+    for m in reply_texts.all_messages():
+        ws.append([ILLEGAL_CHARACTERS_RE.sub("", v)
+                   for v in (m.label, m.default, edited.get(m.key, ""))])
+    wrap = Alignment(wrap_text=True, vertical="top")
+    for row in ws.iter_rows(min_row=2):
+        for cell in row:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"
+            cell.alignment = wrap
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+    for letter, width in (("A", 36), ("B", 60), ("C", 60)):
+        ws.column_dimensions[letter].width = width
+    ws.freeze_panes = "A2"
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
 # ── Upload ───────────────────────────────────────────────────────────────────
+
+def _is_xlsx(data: bytes) -> bool:
+    """An .xlsx file is a zip archive."""
+    return data[:4] == b"PK\x03\x04"
+
+
+def _cell_text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _xlsx_rows(data: bytes) -> list:
+    """The first sheet's rows as text, from row 1, so row numbers match Excel's."""
+    from openpyxl import load_workbook
+    try:
+        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    except Exception:
+        raise CsvError(_WRONG_FILE)
+    try:
+        if not wb.worksheets:
+            raise CsvError(_WRONG_FILE)
+        rows = []
+        for values in wb.worksheets[0].iter_rows(min_row=1, values_only=True):
+            if len(rows) >= MAX_ROWS:
+                raise CsvError(_WRONG_FILE)
+            rows.append([_cell_text(v) for v in values])
+        return rows
+    finally:
+        wb.close()
+
+
+def _csv_rows(data: bytes) -> list:
+    text = _decode(data)
+    try:
+        rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=_delimiter(text)))
+    except csv.Error:
+        raise CsvError(_WRONG_FILE)
+    if len(rows) > MAX_ROWS:
+        raise CsvError(_WRONG_FILE)
+    return rows
+
 
 def _decode(data: bytes) -> str:
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        raise CsvError(_NOT_UTF8)
+        raise CsvError(_NOT_UTF8, "not_utf8")
 
 
 def _delimiter(text: str) -> str:
@@ -89,7 +176,7 @@ def _cp1252_lossy(text: str) -> str:
 
 
 def check_upload(data: bytes, features: Optional[dict]) -> dict:
-    """Read an uploaded file. Saves nothing.
+    """Read an uploaded file (.csv, or .xlsx). Saves nothing.
 
     Returns {
         "texts":    {key: text}   the boxes to fill (only messages that change),
@@ -100,21 +187,15 @@ def check_upload(data: bytes, features: Optional[dict]) -> dict:
     Raises CsvError when the file as a whole can't be used.
     """
     if not data:
-        raise CsvError("The file is empty.")
+        raise CsvError("The file is empty.", "empty")
     if len(data) > MAX_BYTES:
-        raise CsvError("The file can be up to 1 MB.")
-    text = _decode(data)
-    try:
-        rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=_delimiter(text)))
-    except csv.Error:
-        raise CsvError(_WRONG_FILE)
-    if len(rows) > MAX_ROWS:
-        raise CsvError(_WRONG_FILE)
+        raise CsvError("The file can be up to 1 MB.", "too_big")
+    rows = _xlsx_rows(data) if _is_xlsx(data) else _csv_rows(data)
 
     # The header row: the first row that isn't empty.
     start = next((i for i, r in enumerate(rows) if any(c.strip() for c in r)), None)
     if start is None:
-        raise CsvError("The file is empty.")
+        raise CsvError("The file is empty.", "empty")
     names = [_norm(c).lower() for c in rows[start]]
 
     def column(title):
@@ -169,7 +250,7 @@ def check_upload(data: bytes, features: Optional[dict]) -> dict:
         row_of[m.key] = number
 
     if lossy:
-        raise CsvError(_NOT_UTF8)
+        raise CsvError(_NOT_UTF8, "not_utf8")
 
     _, errors = reply_texts.validate(texts)
     for key, message in errors.items():

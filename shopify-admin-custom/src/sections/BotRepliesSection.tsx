@@ -13,7 +13,7 @@ import { useLoadingBar } from "../components/loading";
 // mirror reply_texts.validate, so a mistake shows before saving; the backend
 // checks again and its messages show under the boxes.
 //
-// The same messages can be filled in as a CSV file (reply_csv.py): the
+// The same messages can be filled in as a CSV or Excel (.xlsx) file (reply_csv.py): the
 // download has the default and the store's saved text per message; an upload
 // is read by the backend and its texts fill the boxes, to save as usual. The
 // Export and Import buttons are in the page header.
@@ -201,11 +201,11 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
     }
   };
 
-  // Read an uploaded CSV: its texts go into the boxes; saving is as usual.
+  // Read an uploaded .csv or .xlsx: its texts go into the boxes; saving is as usual.
   const readFile = async (file: File | undefined) => {
     if (!file) return;
-    if (!file.name.toLowerCase().endsWith(".csv")) {
-      shopify.toast.show("Import the CSV file exported from this page.", { isError: true });
+    if (!/\.(csv|xlsx)$/i.test(file.name)) {
+      shopify.toast.show("Import the .csv or .xlsx file exported from this page.", { isError: true });
       return;
     }
     setReading(true);
@@ -344,7 +344,7 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
       <s-button
         slot="secondary-actions"
         icon="import"
-        accessibilityLabel="Import CSV"
+        accessibilityLabel="Import CSV or Excel file"
         loading={reading}
         disabled={busy}
         onClick={() => picker.current?.click()}
@@ -359,7 +359,7 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
       <input
         ref={picker}
         type="file"
-        accept=".csv,text/csv"
+        accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         hidden
         onChange={(event) => {
           const file = event.currentTarget.files?.[0];

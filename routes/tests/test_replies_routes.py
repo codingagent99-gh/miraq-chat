@@ -197,3 +197,18 @@ def test_plugin_csv_needs_its_own_signature(plugin):
     assert plugin("GET", "replies-list", path="replies-csv").status_code == 401
     body = json.dumps({"content_b64": ""}).encode()
     assert plugin("POST", "replies-save", body, path="replies-csv-check").status_code == 401
+
+
+def test_shopify_csv_check_reads_an_excel_file(shopify):
+    import io
+    import reply_csv
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(reply_csv.build_xlsx({})))
+    for row in wb.active.iter_rows(min_row=2):
+        if row[0].value == reply_texts.get_message("cart.show").label:
+            row[2].value = "Your basket:"
+    out = io.BytesIO()
+    wb.save(out)
+    r = shopify.post("/shopify/admin/replies/csv-check",
+                     json={"content_b64": base64.b64encode(out.getvalue()).decode()})
+    assert r.status_code == 200 and r.get_json()["texts"] == {"cart.show": "Your basket:"}

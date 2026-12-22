@@ -89,6 +89,21 @@ POST /webhooks/woocommerce/<license_id>/replies-csv-check
     {"error"} with a 400 for a file that can't be used. Signed with purposes
     "replies-csv" and "replies-csv-check".
 
+GET  /webhooks/woocommerce/<license_id>/channel-admin-request?s=<state>
+POST /webhooks/woocommerce/<license_id>/channel-admin-link
+    The plugin's "Link WhatsApp" page in wp-admin (plugin 1.0.21+, for
+    administrators and shop managers; channel_admin.py). GET answers what is
+    being linked, {"number", "store"}, or {"error"} with 410 once the link
+    expired or was used. POST {"state", "name"} uses the state once and makes
+    that WhatsApp number a store admin. Signed with purposes
+    "channel-admin-request" and "channel-admin-link".
+
+GET  /webhooks/woocommerce/<license_id>/channel-admins
+POST /webhooks/woocommerce/<license_id>/channel-admins-remove
+    The WhatsApp tab's list of numbers linked as store admins, {"admins": [...]},
+    and unlinking one, body {"id"}. Signed with purposes "channel-admins-list"
+    and "channel-admins-remove".
+
 Catalog push (the reference's /catalog-push) is deliberately NOT here — per
 the conversion plan's D2 it is adopted only if a tenant's host WAFs
 backend-initiated WooCommerce calls; the catalog-version probe covers
@@ -432,7 +447,7 @@ def woocommerce_channel_sign_in(license_id):
     from sqlalchemy.orm.attributes import flag_modified
     body = request.get_json(silent=True)
     supports = body.get("supports") if isinstance(body, dict) else None
-    known = ("channel_sign_in", "channel_cart")
+    known = ("channel_sign_in", "channel_cart", "channel_admin")
     wanted = ({name: name in supports for name in known} if isinstance(supports, list)
               else {"channel_sign_in": True})
     features = dict(tenant_row.features or {})
@@ -557,3 +572,88 @@ def woocommerce_replies_csv_check(license_id):
     logger.info(f"RepliesCsvCheck: read | tenant={license_id} changed={result['changed']} "
                 f"problems={len(result['problems'])}")
     return jsonify(result), 200
+
+
+# ── WhatsApp store admins (channel_admin.py) ─────────────────────────────────
+
+_ADMIN_LINK_EXPIRED = "This link has expired or was already used. Go back to WhatsApp and send admin again."
+
+
+def _admin_state_for(tenant_row, state: str) -> bool:
+    import channel_admin
+    named = channel_admin.tenant_from_state(state)
+    return named is not None and str(named.tenant_id) == str(tenant_row.tenant_id)
+
+
+def _bind_admin_tables(tenant_row) -> None:
+    import channel_admin
+    from store_registry import bind_tenant_db
+    bind_tenant_db(tenant_row)
+    channel_admin.ensure_tables(tenant_row)
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/channel-admin-request", methods=["GET"])
+def woocommerce_channel_admin_request(license_id):
+    tenant_row, err = _store_call(license_id, "channel-admin-request", "ChannelAdminRequest")
+    if err:
+        return err
+    import channel_admin
+    from routes.channel_link import _store_label
+    state = (request.args.get("s") or "").strip()
+    if not _admin_state_for(tenant_row, state):
+        return jsonify({"error": _ADMIN_LINK_EXPIRED}), 410
+    _bind_admin_tables(tenant_row)
+    row = channel_admin.pending_request(state)
+    if row is None:
+        return jsonify({"error": _ADMIN_LINK_EXPIRED}), 410
+    return jsonify({"number": channel_admin.mask_number(row.channel_user_id),
+                    "store": _store_label(tenant_row)}), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/channel-admin-link", methods=["POST"])
+def woocommerce_channel_admin_link(license_id):
+    tenant_row, err = _store_call(license_id, "channel-admin-link", "ChannelAdminLink")
+    if err:
+        return err
+    import channel_admin
+    payload = request.get_json(silent=True)
+    state = str(payload.get("state") or "").strip() if isinstance(payload, dict) else ""
+    name = str(payload.get("name") or "").strip()[:255] if isinstance(payload, dict) else ""
+    if not state:
+        return jsonify({"error": "malformed payload"}), 400
+    if not _admin_state_for(tenant_row, state):
+        return jsonify({"error": _ADMIN_LINK_EXPIRED}), 410
+    _bind_admin_tables(tenant_row)
+    row = channel_admin.consume_request(state)
+    if row is None:
+        return jsonify({"error": _ADMIN_LINK_EXPIRED}), 410
+    channel_admin.link_admin(row.channel, row.channel_user_id, name)
+    logger.info(f"ChannelAdminLink: linked | tenant={license_id} | {row.channel}")
+    return jsonify({"number": channel_admin.mask_number(row.channel_user_id)}), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/channel-admins", methods=["GET"])
+def woocommerce_channel_admins(license_id):
+    tenant_row, err = _store_call(license_id, "channel-admins-list", "ChannelAdminsList")
+    if err:
+        return err
+    import channel_admin
+    _bind_admin_tables(tenant_row)
+    return jsonify({"admins": channel_admin.list_admins()}), 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/channel-admins-remove", methods=["POST"])
+def woocommerce_channel_admins_remove(license_id):
+    tenant_row, err = _store_call(license_id, "channel-admins-remove", "ChannelAdminsRemove")
+    if err:
+        return err
+    import channel_admin
+    payload = request.get_json(silent=True)
+    admin_id = payload.get("id") if isinstance(payload, dict) else None
+    if not isinstance(admin_id, str):
+        return jsonify({"error": "malformed payload"}), 400
+    _bind_admin_tables(tenant_row)
+    if not channel_admin.remove_admin(admin_id):
+        return jsonify({"error": "not found"}), 404
+    logger.info(f"ChannelAdminsRemove: removed | tenant={license_id}")
+    return jsonify({"admins": channel_admin.list_admins()}), 200

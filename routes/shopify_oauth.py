@@ -551,6 +551,12 @@ def shopify_auth_callback(client_id):
     if not _verify_oauth_hmac(request.args, app.client_secret):
         logger.warning(f"shopify callback: hmac verification failed | shop={shop}")
         return jsonify({"error": "invalid signature"}), 401
+    # A staff member linking a WhatsApp number as store admin (channel_admin.py):
+    # a per-user sign-in, not an install. Nothing below runs for it.
+    import channel_admin
+    if channel_admin.is_admin_state(state):
+        from routes.channel_admin import shopify_callback
+        return shopify_callback(shop, code, state, app)
     if not _valid_state(state, shop, app.client_secret):
         # Either a replayed/forged callback, or a merchant who left the consent
         # screen open for more than 10 minutes. Both get sent back to the start.

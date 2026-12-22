@@ -55,6 +55,15 @@ SESSIONS
 FEATURE GATE
     If tenant.features has a "channels" list, only the channels in it are
     served (e.g. ["whatsapp"]). With no "channels" key, all are allowed.
+
+FILES AND STORE ADMINS (WhatsApp)
+    A document the customer sent comes as
+        "attachment": {"type": "document", "filename", "mime_type", "content_b64"}
+    with "message" empty (the webhook service downloads it from Meta). Before
+    the normal chat, channel_admin.handle() answers store admins: "admin",
+    "export reply text", a reply text file, SAVE/CANCEL after one, "admin sign
+    out" (see channel_admin.py). Anything it doesn't take goes to the chat as
+    usual; a file from anyone else gets "I can only read text messages here."
 """
 
 import hmac
@@ -74,6 +83,7 @@ from chat_logger import get_logger
 from models import db, ChannelConnection, Conversation, Message, Tenant
 from store_registry import bind_tenant_db, get_tenant_registry
 from identity import CHANNEL_ENVIRON_KEY
+import channel_admin
 import channel_link
 import miraq_trace
 import woo_client
@@ -271,7 +281,7 @@ def _in_chat_handoff(data: dict, channel: str, connection, tenant) -> dict:
     url = _support_url(tenant)
     text = reply_text("support.transfer_channel", for_handle=f' for {handle}' if handle else '', channel=_IN_CHAT_HANDOFF_CHANNELS[channel])
     if url:
-        text += f" For additional support details, you can also visit: {url}"
+        text += " " + reply_text("support.more_details_channel", url=url)
     return {
         **data,
         "bot_message": text,
@@ -315,6 +325,40 @@ def _body_for_log(raw: str) -> str:
 
 
 # ── POST /chat/channel ───────────────────────────────────────────────────────
+
+# A file larger than the admin import takes (base64 is 4/3 of the bytes).
+_MAX_ATTACHMENT_B64 = 1024 * 1024 * 4 // 3 + 16
+
+
+def _attachment(body: dict):
+    """(bytes, filename, too_big) for a sent document, else (None, "", False).
+    Raises ValueError for a malformed one."""
+    att = body.get("attachment")
+    if att is None:
+        return None, "", False
+    if not isinstance(att, dict) or att.get("type") != "document" \
+            or not isinstance(att.get("content_b64"), str):
+        raise ValueError("attachment must be {type: document, filename, mime_type, content_b64}")
+    filename = str(att.get("filename") or "").strip()[:255]
+    encoded = att["content_b64"]
+    if len(encoded) > _MAX_ATTACHMENT_B64:
+        return b"", filename, True
+    import base64
+    import binascii
+    try:
+        return base64.b64decode(encoded, validate=True), filename, False
+    except (binascii.Error, ValueError):
+        raise ValueError("attachment content_b64 is not valid base64")
+
+
+def _admin_reply(channel: str, user_id: str, session_id, tenant, messages, start_time):
+    elapsed = round((time.time() - start_time) * 1000)
+    logger.info(f"POST /chat/channel | tenant={tenant.tenant_id} | {channel} | "
+                f"session={session_id} | intent=channel_admin | messages={len(messages)} | {elapsed}ms")
+    return jsonify({"success": True, "channel": channel, "user_id": user_id,
+                    "session_id": str(session_id), "intent": "channel_admin",
+                    "messages": messages}), 200
+
 
 def _skipped(channel: str, user_id: str, account_id: str, reason: str):
     """A message the merchant's settings rule out: no reply, not an error."""
@@ -413,6 +457,23 @@ def _channel_chat():
             return _error(409, "NOTHING_TO_PAGINATE", "No previous query for this user.")
     elif reply_message:
         message = reply_message
+
+    try:
+        file_bytes, filename, file_too_big = _attachment(body)
+    except ValueError as e:
+        return _error(400, "INVALID_ATTACHMENT", str(e))
+    has_file = file_bytes is not None
+
+    # ── Store admins (channel_admin.py), before anything else answers ──
+    if channel_admin.wants(channel, message, has_file):
+        admin_messages = channel_admin.handle(tenant, channel, user_id, message,
+                                              file_bytes, filename, file_too_big)
+        if admin_messages is not None:
+            return _admin_reply(channel, user_id, session_id, tenant, admin_messages, start_time)
+    if has_file and not message:
+        messages = RENDERERS[channel](build_turn({"bot_message": channel_admin.NOT_ADMIN_FILE},
+                                                 max_products=0), user_id)
+        return _admin_reply(channel, user_id, session_id, tenant, messages, start_time)
 
     if not message:
         return _error(400, "EMPTY_MESSAGE", "message or a known reply_id is required.")

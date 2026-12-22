@@ -150,3 +150,35 @@ def render_whatsapp(turn: ChannelTurn, to: str) -> List[dict]:
             messages.append(_list(to, body, turn))
 
     return messages
+
+
+# ── Single messages for replies built outside a chat turn (channel_admin.py) ──
+
+def text_message(to: str, body: str) -> dict:
+    return _text(to, truncate(markdown_to_whatsapp(body), TEXT_LIMIT))
+
+
+def buttons_message(to: str, body: str, options: List[ReplyOption]) -> dict:
+    """Up to 3 reply buttons under body."""
+    return _buttons(to, truncate(markdown_to_whatsapp(body), INTERACTIVE_BODY),
+                    [ReplyOption(o.id, truncate(o.title, BUTTON_TITLE)) for o in options[:MAX_BUTTONS]])
+
+
+def link_message(to: str, body: str, label: str, url: str) -> dict:
+    """One button that opens url."""
+    return _envelope(to, "interactive", {
+        "type": "cta_url",
+        "body": {"text": truncate(markdown_to_whatsapp(body), INTERACTIVE_BODY)},
+        "action": {
+            "name": "cta_url",
+            "parameters": {"display_text": truncate(label, CTA_TEXT), "url": url},
+        },
+    })
+
+
+def document_message(to: str, link: str, filename: str, caption: str = "") -> dict:
+    """A file WhatsApp fetches from link (a public HTTPS URL) when it sends."""
+    content = {"link": link, "filename": filename}
+    if caption:
+        content["caption"] = truncate(caption, CAPTION_LIMIT)
+    return _envelope(to, "document", content)

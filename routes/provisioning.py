@@ -100,6 +100,7 @@ def _per_tenant_tables():
     from models.chat_usage import ChatUsage
     from models.shopify_order_confirmation import ShopifyOrderConfirmation
     from models.channel_link import ChannelLink, ChannelLinkRequest
+    from models.channel_admin import ChannelAdmin, ChannelAdminRequest
     from models.customer_visit import CustomerVisit
     from models.store_document import StoreDocument
     from models.store_upload import StoreUpload
@@ -111,6 +112,8 @@ def _per_tenant_tables():
         ShopifyOrderConfirmation.__table__,
         ChannelLink.__table__,
         ChannelLinkRequest.__table__,
+        ChannelAdmin.__table__,
+        ChannelAdminRequest.__table__,
         CustomerVisit.__table__,
         StoreDocument.__table__,
         StoreUpload.__table__,
