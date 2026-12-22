@@ -9,11 +9,13 @@ interface Props {
   back?: { label: string; path: string };
   /** An element with slot="primary-action", if the page has one. */
   primaryAction?: ReactNode;
+  /** More buttons with slot="secondary-actions", shown before Test chat. */
+  secondaryActions?: ReactNode;
   children: ReactNode;
 }
 
 /** Every page: heading, optional breadcrumb, and Test chat in the header. */
-export default function AppPage({ heading, shop, back, primaryAction, children }: Props) {
+export default function AppPage({ heading, shop, back, primaryAction, secondaryActions, children }: Props) {
   return (
     <s-page heading={heading}>
       {back && (
@@ -22,6 +24,7 @@ export default function AppPage({ heading, shop, back, primaryAction, children }
         </s-link>
       )}
       {primaryAction}
+      {secondaryActions}
       <s-button slot="secondary-actions" href={`https://${shop}`} target="_blank" icon="external">
         Test chat
       </s-button>

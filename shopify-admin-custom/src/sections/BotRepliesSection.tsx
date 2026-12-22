@@ -1,6 +1,8 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { ApiError, checkRepliesCsv, fetchReplies, fetchRepliesCsv, saveReplies } from "../api";
 import type { Replies, RepliesCsvProblem, ReplyMessage } from "../types";
+import AppPage from "../components/AppPage";
 import SaveBar from "../components/SaveBar";
 import { useLoadingBar } from "../components/loading";
 
@@ -13,7 +15,8 @@ import { useLoadingBar } from "../components/loading";
 //
 // The same messages can be filled in as a CSV file (reply_csv.py): the
 // download has the default and the store's saved text per message; an upload
-// is read by the backend and its texts fill the boxes, to save as usual.
+// is read by the backend and its texts fill the boxes, to save as usual. The
+// download and upload buttons are icons in the page header.
 
 type LoadState =
   | { kind: "loading" }
@@ -165,7 +168,7 @@ const MessageEditor = memo(function MessageEditor({
   );
 });
 
-export default function BotRepliesSection() {
+export default function BotRepliesSection({ shop }: { shop: string }) {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [serverErrors, setServerErrors] = useState<Record<string, string>>({});
@@ -175,8 +178,7 @@ export default function BotRepliesSection() {
   const [downloading, setDownloading] = useState(false);
   const [reading, setReading] = useState(false);
   const [fileProblems, setFileProblems] = useState<RepliesCsvProblem[]>([]);
-  // A new key empties the drop zone (its files can't be set from code).
-  const [zoneKey, setZoneKey] = useState(0);
+  const picker = useRef<HTMLInputElement>(null);
   useLoadingBar(state.kind === "loading");
 
   const show = (saved: Replies) => {
@@ -191,6 +193,7 @@ export default function BotRepliesSection() {
     try {
       const file = await fetchRepliesCsv();
       downloadText(file.filename, file.content);
+      shopify.toast.show("Fill in the \u201cYour message\u201d column, then upload the file.");
     } catch (err) {
       shopify.toast.show(errorText(err), { isError: true });
     } finally {
@@ -203,7 +206,6 @@ export default function BotRepliesSection() {
     if (!file) return;
     if (!file.name.toLowerCase().endsWith(".csv")) {
       shopify.toast.show("Upload the CSV file downloaded from this page.", { isError: true });
-      setZoneKey((k) => k + 1);
       return;
     }
     setReading(true);
@@ -223,7 +225,6 @@ export default function BotRepliesSection() {
       shopify.toast.show(errorText(err), { isError: true });
     } finally {
       setReading(false);
-      setZoneKey((k) => k + 1);
     }
   };
 
@@ -277,22 +278,28 @@ export default function BotRepliesSection() {
     return out;
   }, [saved, changes]);
 
+  const page = (children: ReactNode, actions?: ReactNode) => (
+    <AppPage heading="Bot replies" shop={shop} secondaryActions={actions}>
+      {children}
+    </AppPage>
+  );
+
   if (state.kind === "loading") {
-    return (
+    return page(
       <s-section>
         <s-text color="subdued">Loading the chat's messages…</s-text>
-      </s-section>
+      </s-section>,
     );
   }
 
   if (state.kind === "error" || saved === null) {
-    return (
+    return page(
       <s-banner tone="critical" heading="Bot replies couldn't load">
         <s-paragraph>{state.kind === "error" ? state.message : ""}</s-paragraph>
         <s-button slot="secondary-actions" onClick={() => void load()}>
           Try again
         </s-button>
-      </s-banner>
+      </s-banner>,
     );
   }
 
@@ -323,8 +330,43 @@ export default function BotRepliesSection() {
   );
   const editedCount = saved.messages.filter((m) => m.edited).length;
 
-  return (
+  const csvActions = (
     <>
+      <s-button
+        slot="secondary-actions"
+        icon="download"
+        accessibilityLabel="Download CSV"
+        interestFor="miraq-csv-download-tip"
+        loading={downloading}
+        onClick={() => void download()}
+      />
+      <s-button
+        slot="secondary-actions"
+        icon="upload"
+        accessibilityLabel="Upload CSV"
+        interestFor="miraq-csv-upload-tip"
+        loading={reading}
+        disabled={busy}
+        onClick={() => picker.current?.click()}
+      />
+    </>
+  );
+
+  return page(
+    <>
+      <s-tooltip id="miraq-csv-download-tip">Download CSV</s-tooltip>
+      <s-tooltip id="miraq-csv-upload-tip">Upload CSV</s-tooltip>
+      <input
+        ref={picker}
+        type="file"
+        accept=".csv,text/csv"
+        hidden
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          void readFile(file);
+        }}
+      />
       <SaveBar
         id="miraq-replies-save"
         dirty={dirty}
@@ -343,7 +385,9 @@ export default function BotRepliesSection() {
           <s-paragraph>
             Change the wording of the messages the chat sends on your website, Instagram and
             WhatsApp. Words in curly brackets, like {"{product}"}, are filled in by the chat and
-            need to stay in the message. Clear a box to go back to the default text.
+            need to stay in the message. Clear a box to go back to the default text. To edit them in a
+            spreadsheet, use the download and upload buttons at the top: fill in the &ldquo;Your
+            message&rdquo; column and leave a cell empty to keep that message as it is.
           </s-paragraph>
           <s-grid gridTemplateColumns="2fr 1fr" gap="base">
             <s-search-field
@@ -376,46 +420,23 @@ export default function BotRepliesSection() {
         </s-stack>
       </s-section>
 
-      <s-section heading="Edit in a spreadsheet">
-        <s-stack gap="base">
-          <s-paragraph>
-            Download the messages as a CSV file and open it in Excel or Google Sheets. Write your
-            text in the &ldquo;Your message&rdquo; column and leave a cell empty to keep that
-            message as it is. Upload the file, check the messages below and save. In Excel, save it
-            as &ldquo;CSV UTF-8&rdquo;.
-          </s-paragraph>
-          <s-stack direction="inline">
-            <s-button loading={downloading} disabled={downloading} onClick={() => void download()}>
-              Download CSV
-            </s-button>
-          </s-stack>
-          <s-drop-zone
-            key={zoneKey}
-            label="Upload CSV"
-            accept=".csv,text/csv"
-            disabled={reading || busy}
-            onInput={(event) => void readFile(event.currentTarget.files[0])}
-          />
-          {reading && <s-text color="subdued">Reading the file…</s-text>}
-          {fileProblems.length > 0 && (
-            <s-banner
-              tone="warning"
-              heading={`${fileProblems.length} ${fileProblems.length === 1 ? "row" : "rows"} in the file need a look`}
-              dismissible
-              onDismiss={() => setFileProblems([])}
-            >
-              <s-unordered-list>
-                {fileProblems.map((p, i) => (
-                  <s-list-item key={i}>
-                    Row {p.row}
-                    {p.name ? ` (${p.name})` : ""}: {p.message}
-                  </s-list-item>
-                ))}
-              </s-unordered-list>
-            </s-banner>
-          )}
-        </s-stack>
-      </s-section>
+      {fileProblems.length > 0 && (
+        <s-banner
+          tone="warning"
+          heading={`${fileProblems.length} ${fileProblems.length === 1 ? "row" : "rows"} in the file need a look`}
+          dismissible
+          onDismiss={() => setFileProblems([])}
+        >
+          <s-unordered-list>
+            {fileProblems.map((p, i) => (
+              <s-list-item key={i}>
+                Row {p.row}
+                {p.name ? ` (${p.name})` : ""}: {p.message}
+              </s-list-item>
+            ))}
+          </s-unordered-list>
+        </s-banner>
+      )}
 
       {visible.length === 0 && (
         <s-section>
@@ -449,6 +470,7 @@ export default function BotRepliesSection() {
           </s-section>
         );
       })}
-    </>
+    </>,
+    csvActions,
   );
 }

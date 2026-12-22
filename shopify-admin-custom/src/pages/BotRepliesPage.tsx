@@ -1,12 +1,8 @@
 import type { Status } from "../types";
-import AppPage from "../components/AppPage";
 import BotRepliesSection from "../sections/BotRepliesSection";
 
-/** The chat's standard messages, in this store's wording. */
+/** The chat's standard messages, in this store's wording. The section draws
+ *  the page itself, so its CSV buttons can sit in the page header. */
 export default function BotRepliesPage({ status }: { status: Status }) {
-  return (
-    <AppPage heading="Bot replies" shop={status.shop}>
-      <BotRepliesSection />
-    </AppPage>
-  );
+  return <BotRepliesSection shop={status.shop} />;
 }
