@@ -16,7 +16,7 @@ import { useLoadingBar } from "../components/loading";
 // The same messages can be filled in as a CSV file (reply_csv.py): the
 // download has the default and the store's saved text per message; an upload
 // is read by the backend and its texts fill the boxes, to save as usual. The
-// download and upload buttons are icons in the page header.
+// Export and Import buttons are in the page header.
 
 type LoadState =
   | { kind: "loading" }
@@ -193,7 +193,7 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
     try {
       const file = await fetchRepliesCsv();
       downloadText(file.filename, file.content);
-      shopify.toast.show("Fill in the \u201cYour message\u201d column, then upload the file.");
+      shopify.toast.show("Fill in the \u201cYour message\u201d column, then import the file.");
     } catch (err) {
       shopify.toast.show(errorText(err), { isError: true });
     } finally {
@@ -205,7 +205,7 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
   const readFile = async (file: File | undefined) => {
     if (!file) return;
     if (!file.name.toLowerCase().endsWith(".csv")) {
-      shopify.toast.show("Upload the CSV file downloaded from this page.", { isError: true });
+      shopify.toast.show("Import the CSV file exported from this page.", { isError: true });
       return;
     }
     setReading(true);
@@ -334,28 +334,28 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
     <>
       <s-button
         slot="secondary-actions"
-        icon="download"
-        accessibilityLabel="Download CSV"
-        interestFor="miraq-csv-download-tip"
+        icon="export"
+        accessibilityLabel="Export as CSV"
         loading={downloading}
         onClick={() => void download()}
-      />
+      >
+        Export
+      </s-button>
       <s-button
         slot="secondary-actions"
-        icon="upload"
-        accessibilityLabel="Upload CSV"
-        interestFor="miraq-csv-upload-tip"
+        icon="import"
+        accessibilityLabel="Import CSV"
         loading={reading}
         disabled={busy}
         onClick={() => picker.current?.click()}
-      />
+      >
+        Import
+      </s-button>
     </>
   );
 
   return page(
     <>
-      <s-tooltip id="miraq-csv-download-tip">Download CSV</s-tooltip>
-      <s-tooltip id="miraq-csv-upload-tip">Upload CSV</s-tooltip>
       <input
         ref={picker}
         type="file"
@@ -386,8 +386,8 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
             Change the wording of the messages the chat sends on your website, Instagram and
             WhatsApp. Words in curly brackets, like {"{product}"}, are filled in by the chat and
             need to stay in the message. Clear a box to go back to the default text. To edit them in a
-            spreadsheet, use the download and upload buttons at the top: fill in the &ldquo;Your
-            message&rdquo; column and leave a cell empty to keep that message as it is.
+            spreadsheet, use Export and Import at the top: fill in the &ldquo;Your message&rdquo;
+            column and leave a cell empty to keep that message as it is.
           </s-paragraph>
           <s-grid gridTemplateColumns="2fr 1fr" gap="base">
             <s-search-field
