@@ -97,7 +97,14 @@ export default function HomePage({ status, working, onRetry }: Props) {
       </s-section>
 
       <s-query-container>
-        <s-grid gridTemplateColumns="@container (inline-size > 560px) 1fr 1fr, 1fr" gap="base">
+        <s-grid
+          gridTemplateColumns={
+            status.store_docs.available
+              ? "@container (inline-size > 720px) 1fr 1fr 1fr, 1fr"
+              : "@container (inline-size > 560px) 1fr 1fr, 1fr"
+          }
+          gap="base"
+        >
           {status.store_docs.available && (
             <Shortcut
               icon="book-open"
@@ -113,6 +120,13 @@ export default function HomePage({ status, working, onRetry }: Props) {
             text="Read what shoppers asked and how MiraQ answered."
             action="View conversations"
             path={PATHS.conversations}
+          />
+          <Shortcut
+            icon="text-block"
+            title="Reply text"
+            text="Change the wording of the chat's standard messages."
+            action="Edit reply text"
+            path={PATHS["bot-replies"]}
           />
         </s-grid>
       </s-query-container>
@@ -135,7 +149,7 @@ function Shortcut({
   action,
   path,
 }: {
-  icon: "book-open" | "chat-referral";
+  icon: "book-open" | "chat-referral" | "text-block";
   title: string;
   text: string;
   action: string;

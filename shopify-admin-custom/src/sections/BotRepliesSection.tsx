@@ -279,7 +279,7 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
   }, [saved, changes]);
 
   const page = (children: ReactNode, actions?: ReactNode) => (
-    <AppPage heading="Bot replies" shop={shop} secondaryActions={actions}>
+    <AppPage heading="Reply text" shop={shop} secondaryActions={actions}>
       {children}
     </AppPage>
   );
@@ -294,7 +294,7 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
 
   if (state.kind === "error" || saved === null) {
     return page(
-      <s-banner tone="critical" heading="Bot replies couldn't load">
+      <s-banner tone="critical" heading="Reply text couldn't load">
         <s-paragraph>{state.kind === "error" ? state.message : ""}</s-paragraph>
         <s-button slot="secondary-actions" onClick={() => void load()}>
           Try again
@@ -310,7 +310,7 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
     setBusy(true);
     try {
       show(await saveReplies(changes));
-      shopify.toast.show("Bot replies saved");
+      shopify.toast.show("Reply text saved");
     } catch (err) {
       if (err instanceof ApiError && err.errors) setServerErrors(err.errors);
       shopify.toast.show(errorText(err), { isError: true });

@@ -32,12 +32,12 @@ from typing import Optional
 
 import reply_texts
 
-FILENAME = "miraq-bot-replies.csv"
+FILENAME = "miraq-reply-text.csv"
 HEADERS = ("Message name", "Default message", "Your message")
 MAX_BYTES = 1024 * 1024
 MAX_ROWS = 2000
 
-_WRONG_FILE = ("This doesn't look like the bot replies file. Download the CSV from this page, "
+_WRONG_FILE = ("This doesn't look like the reply text file. Download the CSV from this page, "
                "fill in the \u201cYour message\u201d column and upload it again.")
 _NOT_UTF8 = ("Some characters, like emojis, were lost when this file was saved. In Excel, use "
              "Save As and choose \u201cCSV UTF-8 (Comma delimited)\u201d, then upload it again.")

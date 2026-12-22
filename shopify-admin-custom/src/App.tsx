@@ -46,7 +46,7 @@ function AppNav({ knowledge }: { knowledge: boolean }) {
       </s-link>
       <s-link href={navHref(PATHS.channels)}>Channels</s-link>
       {knowledge && <s-link href={navHref(PATHS.knowledge)}>Knowledge</s-link>}
-      <s-link href={navHref(PATHS["bot-replies"])}>Bot replies</s-link>
+      <s-link href={navHref(PATHS["bot-replies"])}>Reply text</s-link>
       <s-link href={navHref(PATHS.conversations)}>Conversations</s-link>
       <s-link href={navHref(PATHS.settings)}>Settings</s-link>
     </s-app-nav>

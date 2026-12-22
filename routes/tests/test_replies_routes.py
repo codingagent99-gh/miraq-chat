@@ -166,7 +166,7 @@ def _csv_with(content: str, label: str, text: str) -> bytes:
 def test_shopify_csv_download_and_check_saves_nothing(shopify, tenant):
     r = shopify.get("/shopify/admin/replies/csv")
     body = r.get_json()
-    assert r.status_code == 200 and body["filename"] == "miraq-bot-replies.csv"
+    assert r.status_code == 200 and body["filename"] == "miraq-reply-text.csv"
     data = _csv_with(body["content"], reply_texts.get_message("cart.show").label, "Your basket:")
     r = shopify.post("/shopify/admin/replies/csv-check",
                      json={"content_b64": base64.b64encode(data).decode()})
@@ -177,7 +177,7 @@ def test_shopify_csv_download_and_check_saves_nothing(shopify, tenant):
 def test_shopify_csv_check_refuses_a_wrong_file(shopify):
     data = base64.b64encode(b"a,b\n1,2\n").decode()
     r = shopify.post("/shopify/admin/replies/csv-check", json={"content_b64": data})
-    assert r.status_code == 400 and "bot replies file" in r.get_json()["error"]
+    assert r.status_code == 400 and "reply text file" in r.get_json()["error"]
     assert shopify.post("/shopify/admin/replies/csv-check", json={"content_b64": "%%%"}).status_code == 400
     assert shopify.post("/shopify/admin/replies/csv-check", json={}).status_code == 400
 
