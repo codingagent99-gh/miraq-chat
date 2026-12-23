@@ -202,7 +202,14 @@ def staff_name(shop: str, app: AppCredentials, session_token: str) -> str:
         logger.warning(f"shopify staff name: lookup failed | shop={shop} | {type(e).__name__}: {e}")
         return ""
     if not isinstance(user, dict):
-        logger.warning(f"shopify staff name: no user in answer | shop={shop} | status={resp.status_code}")
+        try:
+            answer = resp.json() or {}
+        except Exception:
+            answer = {}
+        # Shopify's OAuth error fields only; the answer never holds a token when it failed.
+        logger.warning(f"shopify staff name: no user in answer | shop={shop} | status={resp.status_code} | "
+                       f"error={str(answer.get('error', ''))[:80]} | "
+                       f"description={str(answer.get('error_description', ''))[:200]}")
         return ""
     name = " ".join(p for p in (str(user.get("first_name") or "").strip(),
                                 str(user.get("last_name") or "").strip()) if p)
