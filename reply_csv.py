@@ -3,11 +3,13 @@ reply_csv.py — the bot replies as a CSV file (reply_texts.py).
 
 The admin pages (Shopify custom app, WordPress plugin) offer the messages as
 a file to fill in Excel or Google Sheets, then read it back. The file has
-three columns:
+these columns:
 
     Message name      the message's name (reply_texts labels, unique)
     Default message   the default text from the code; for reference only
     Your message      the store's own text, pre-filled where the store edited it
+    Edited by         who last changed the message; for reference only
+    Edited on         when, in the store's time zone; for reference only
 
 Reading an upload (check_upload) saves nothing. It returns the texts to put
 in the page's boxes and anything to fix; the admin then saves as usual
@@ -32,6 +34,7 @@ phones edit them easily. check_upload reads either; the first sheet counts.
 
 import csv
 import io
+import re
 from typing import Optional
 
 import reply_texts
@@ -40,6 +43,9 @@ FILENAME = "miraq-reply-text.csv"
 XLSX_FILENAME = "miraq-reply-text.xlsx"
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 HEADERS = ("Message name", "Default message", "Your message")
+# For reference only: who last changed each message and when (store time
+# zone). Ignored when a file comes back.
+INFO_HEADERS = ("Edited by", "Edited on")
 MAX_BYTES = 1024 * 1024
 MAX_ROWS = 2000
 
@@ -59,8 +65,20 @@ class CsvError(ValueError):
         self.kind = kind
 
 
+# How Excel writes a carriage return inside a cell. Apple Numbers (and some
+# other apps) keep it as literal text when they save the file again.
+_XLSX_CR_RE = re.compile(r"_x000D_", re.IGNORECASE)
+
+
 def _norm(text) -> str:
-    return str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    text = _XLSX_CR_RE.sub("", str(text or ""))
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _info(m, meta: dict, features: Optional[dict]) -> list:
+    """[Edited by, Edited on] for message m."""
+    info = reply_texts.edit_info(meta.get(m.key), features)
+    return [reply_texts.edited_by_label(info), info["on"] if info else ""]
 
 
 # ── Download ─────────────────────────────────────────────────────────────────
@@ -69,11 +87,12 @@ def build(features: Optional[dict]) -> str:
     """The file's text. Starts with a byte order mark so Excel reads it as
     UTF-8 (otherwise emojis show garbled)."""
     edited = reply_texts.overrides_from(features)
+    meta = reply_texts.meta_from(features)
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\r\n")
-    writer.writerow(HEADERS)
+    writer.writerow(HEADERS + INFO_HEADERS)
     for m in reply_texts.all_messages():
-        writer.writerow([m.label, m.default, edited.get(m.key, "")])
+        writer.writerow([m.label, m.default, edited.get(m.key, "")] + _info(m, meta, features))
     return "\ufeff" + out.getvalue()
 
 
@@ -85,13 +104,14 @@ def build_xlsx(features: Optional[dict]) -> bytes:
     from openpyxl.styles import Alignment, Font
 
     edited = reply_texts.overrides_from(features)
+    meta = reply_texts.meta_from(features)
     wb = Workbook()
     ws = wb.active
     ws.title = "Reply text"
-    ws.append(list(HEADERS))
+    ws.append(list(HEADERS + INFO_HEADERS))
     for m in reply_texts.all_messages():
         ws.append([ILLEGAL_CHARACTERS_RE.sub("", v)
-                   for v in (m.label, m.default, edited.get(m.key, ""))])
+                   for v in [m.label, m.default, edited.get(m.key, "")] + _info(m, meta, features)])
     wrap = Alignment(wrap_text=True, vertical="top")
     for row in ws.iter_rows(min_row=2):
         for cell in row:
@@ -100,7 +120,7 @@ def build_xlsx(features: Optional[dict]) -> bytes:
             cell.alignment = wrap
     for cell in ws[1]:
         cell.font = Font(bold=True)
-    for letter, width in (("A", 36), ("B", 60), ("C", 60)):
+    for letter, width in (("A", 36), ("B", 60), ("C", 60), ("D", 22), ("E", 26)):
         ws.column_dimensions[letter].width = width
     ws.freeze_panes = "A2"
     out = io.BytesIO()

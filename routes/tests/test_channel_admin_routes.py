@@ -238,7 +238,8 @@ def test_export_file(app, tenant):
     assert r.status_code == 200 and r.mimetype.endswith("spreadsheetml.sheet")
     from openpyxl import load_workbook
     ws = load_workbook(io.BytesIO(r.data)).active
-    assert [c.value for c in ws[1]] == ["Message name", "Default message", "Your message"]
+    assert [c.value for c in ws[1]] == ["Message name", "Default message", "Your message",
+                                        "Edited by", "Edited on"]
     assert any(row[2].value == "Your basket:" for row in ws.iter_rows(min_row=2))
     assert app.test_client().get(path.replace("miraq-reply-text.xlsx", "other.xlsx")).status_code == 404
     assert app.test_client().get(f"{ca.FILE_PATH}/miraq-reply-text.xlsx?k=bad").status_code == 404
@@ -385,7 +386,7 @@ def test_channel_route_admin_flow(app, tenant, channel):
     assert r.get_json()["messages"][0]["interactive"]["body"]["text"].startswith("1 message will change.")
     r = _turn(channel, reply_id="s:save")
     assert r.get_json()["messages"][0]["text"]["body"] == "Saved. 1 message updated."
-    assert tenant.features == {"replies": {"cart.show": "Your basket:"}}
+    assert tenant.features["replies"] == {"cart.show": "Your basket:"}
 
     # Normal chat, admin or not. (What happens after the dispatch needs tables
     # these tests don't have; only reaching the chat matters here.)

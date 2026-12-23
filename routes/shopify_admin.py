@@ -115,6 +115,7 @@ from shopify_session import (
     TokenExchangeError,
     bearer_token,
     exchange_for_offline_token,
+    staff_name,
     verify_session_token,
 )
 
@@ -1132,10 +1133,18 @@ def admin_support_save():
 # custom app's page shows it for now.
 
 def _replies_tenant(shop: str):
-    """(tenant, None) for this store, else (None, error response)."""
+    """(tenant, None) for this store, else (None, error response). Learns the
+    store's time zone the first time (edit times show in it)."""
+    import store_timezone
     tenant = Tenant.query.filter_by(shopify_domain=shop).first()
     if tenant is None or tenant.status == "archived":
         return None, (jsonify({"error": "store not found"}), 404)
+    if store_timezone.ensure_shopify(tenant):
+        try:
+            _commit_tenant()
+        except Exception as e:
+            db.session.rollback()
+            logger.warning(f"shopify admin: store time zone not saved | shop={shop} | {type(e).__name__}: {e}")
     return tenant, None
 
 
@@ -1168,8 +1177,9 @@ def admin_replies_save():
     edits = body.get("replies") if isinstance(body, dict) else None
     if not isinstance(edits, dict):
         return jsonify({"error": "malformed payload"}), 400
+    who = reply_texts.editor(staff_name(shop, app, token), "shopify")
     try:
-        errors = reply_texts.apply_to_tenant(tenant, edits)
+        errors = reply_texts.apply_to_tenant(tenant, edits, who)
         if errors:
             return jsonify({"error": "Some messages couldn't be saved. Fix the ones marked and save again.",
                             "errors": errors}), 400

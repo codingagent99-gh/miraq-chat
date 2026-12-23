@@ -10,7 +10,10 @@ message by key:
 and get the store's own wording if its admin edited that message, otherwise
 the default. Edited texts are stored per store on the control-plane row as
 tenants.features["replies"] = {key: text}, holding only the messages the
-store changed.
+store changed. Who changed each message last, and when, is kept beside it in
+tenants.features["replies_meta"] = {key: {"by", "at", "via"}} ("at" in UTC;
+"via" is "shopify", "wordpress" or "whatsapp"), for the admin pages and the
+reply text file. Edits made before that was kept have no entry.
 
 Rules for an edited text (validate()):
   - it keeps the default's placeholders: they can move, none added or removed;
@@ -26,6 +29,7 @@ from store data, and the browser sign-in pages.
 
 import string
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Optional
 
 from chat_logger import get_logger
@@ -33,6 +37,8 @@ from chat_logger import get_logger
 logger = get_logger("miraq_chat")
 
 FEATURE_KEY = "replies"
+META_KEY = "replies_meta"
+VIA = ("shopify", "wordpress", "whatsapp")
 MAX_LENGTH = 1000  # Instagram's limit for one message
 
 # Where a message can show. "channels" = Instagram and WhatsApp.
@@ -131,6 +137,50 @@ def overrides_from(features: Optional[dict]) -> dict:
     return {k: v for k, v in raw.items() if k in _MESSAGES and isinstance(v, str) and v.strip()}
 
 
+def editor(name, via: str) -> dict:
+    """Who is saving: the person's name (may be empty) and where from (VIA)."""
+    return {"by": " ".join(str(name or "").split())[:80], "via": via if via in VIA else ""}
+
+
+def meta_from(features: Optional[dict]) -> dict:
+    """{key: {"by", "at", "via"}} for messages with a recorded last edit."""
+    raw = (features or {}).get(META_KEY)
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items()
+            if k in _MESSAGES and isinstance(v, dict) and isinstance(v.get("at"), str)}
+
+
+def edit_info(entry: Optional[dict], features: Optional[dict]) -> Optional[dict]:
+    """A last-edit entry as the admin pages and the file show it:
+    {"by", "via", "on"} with "on" in the store's time zone."""
+    if not entry:
+        return None
+    import store_timezone
+    on = store_timezone.format_time(entry.get("at"), features)
+    if not on:
+        return None
+    return {"by": str(entry.get("by") or ""), "via": str(entry.get("via") or ""), "on": on}
+
+
+def edited_by_label(info: Optional[dict]) -> str:
+    """"Diya", "Diya (WhatsApp)", "WhatsApp" or "" for the file's "Edited by"."""
+    if not info:
+        return ""
+    by = info.get("by") or ""
+    if info.get("via") == "whatsapp":
+        return f"{by} (WhatsApp)" if by else "WhatsApp"
+    return by
+
+
+def last_edit(features: Optional[dict]) -> Optional[dict]:
+    """The store's most recent reply text edit, as edit_info shows it."""
+    entries = list(meta_from(features).values())
+    if not entries:
+        return None
+    return edit_info(max(entries, key=lambda e: e["at"]), features)
+
+
 def reply_text(key: str, **values) -> str:
     """The text for message `key`, in this store's wording, with `values`
     filled into its placeholders."""
@@ -171,12 +221,14 @@ def admin_payload(features: Optional[dict]) -> dict:
         "messages": catalog(features),
         "where_labels": WHERE_LABELS,
         "max_length": MAX_LENGTH,
+        "last_edit": last_edit(features),
     }
 
 
 def catalog(features: Optional[dict]) -> list:
     """Every message with the store's current text, for the admin pages."""
     edited = overrides_from(features)
+    meta = meta_from(features)
     return [{
         "key": m.key,
         "group": m.group,
@@ -186,6 +238,7 @@ def catalog(features: Optional[dict]) -> list:
         "text": edited.get(m.key, m.default),
         "edited": m.key in edited,
         "placeholders": m.placeholders,
+        "last_edit": edit_info(meta.get(m.key), features),
     } for m in _MESSAGES.values()]
 
 
@@ -241,25 +294,35 @@ def validate(edits) -> tuple:
     return changes, errors
 
 
-def apply_to_tenant(tenant, edits) -> dict:
+def apply_to_tenant(tenant, edits, who: Optional[dict] = None) -> dict:
     """Validate and write edits onto tenant.features. Does NOT commit.
 
-    Returns the errors; when there are any, nothing is changed.
+    who (editor()) is recorded as the last edit of each message whose saved
+    text actually changes (a reset counts). Returns the errors; when there are
+    any, nothing is changed.
     """
     changes, errors = validate(edits)
     if errors:
         return errors
     features = dict(getattr(tenant, "features", None) or {})
     current = overrides_from(features)
+    meta = meta_from(features)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    who = who or editor("", "")
     for key, text in changes.items():
+        before = current.get(key)
         if text is None:
             current.pop(key, None)
         else:
             current[key] = text
+        if current.get(key) != before:
+            meta[key] = {"by": who.get("by", ""), "at": now, "via": who.get("via", "")}
     if current:
         features[FEATURE_KEY] = current
     else:
         features.pop(FEATURE_KEY, None)
+    if meta:
+        features[META_KEY] = meta
     tenant.features = features  # reassign: plain JSONB has no in-place change tracking
     return {}
 

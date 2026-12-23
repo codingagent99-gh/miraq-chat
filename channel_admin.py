@@ -447,6 +447,7 @@ def handle(tenant, channel: str, user_id: str, message: str,
             return [wa.text_message(user_id, NOT_ADMIN_EXPORT)]
         import reply_csv
         logger.info(f"channel_admin: export | tenant={tenant.tenant_id} | {channel}")
+        _learn_store_timezone(tenant)
         return [wa.document_message(user_id, file_url(tenant), reply_csv.XLSX_FILENAME, EXPORT_CAPTION)]
 
     if command == CMD_SIGN_OUT:
@@ -464,6 +465,22 @@ def handle(tenant, channel: str, user_id: str, message: str,
         _clear_pending(admin)
         return [wa.text_message(user_id, CANCELLED)]
     return _save(tenant, admin, user_id, waiting)
+
+
+def _learn_store_timezone(tenant) -> None:
+    """Shopify store: read its time zone the first time, so the file's
+    "Edited on" shows store time. WordPress stores learn it from the plugin."""
+    import store_timezone
+    from models import db
+    if (tenant.ecommerce_backend or "woocommerce") != "shopify" or not tenant.shopify_domain:
+        return
+    if not store_timezone.ensure_shopify(tenant):
+        return
+    try:
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        logger.warning(f"channel_admin: store time zone not saved | tenant={tenant.tenant_id} | {e}")
 
 
 def notify_linked(tenant, channel_user_id: str) -> bool:
@@ -544,7 +561,8 @@ def _save(tenant, admin, user_id: str, waiting: dict) -> List[dict]:
     from channels import whatsapp as wa
     from models import db
 
-    errors = reply_texts.apply_to_tenant(tenant, waiting)
+    errors = reply_texts.apply_to_tenant(tenant, waiting,
+                                         reply_texts.editor(admin.admin_name or "", "whatsapp"))
     if errors:
         # The rules changed since the file was read (a new code version).
         _clear_pending(admin)

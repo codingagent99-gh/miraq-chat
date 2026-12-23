@@ -248,6 +248,16 @@ export interface Handoff extends HandoffSettings {
 /** Where a message can show; "channels" is Instagram and WhatsApp. */
 export type ReplyWhere = "all" | "website" | "channels" | "whatsapp";
 
+/** Who last changed a message, and when (in the store's time zone). */
+export interface ReplyEdit {
+  /** The person's name; may be empty. */
+  by: string;
+  /** Where from: "shopify", "wordpress" or "whatsapp" (may be empty). */
+  via: string;
+  /** e.g. "23 Dec 2026, 12:13 PM IST". */
+  on: string;
+}
+
 export interface ReplyMessage {
   key: string;
   group: string;
@@ -260,6 +270,8 @@ export interface ReplyMessage {
   edited: boolean;
   /** Names the chat fills in, written {name}; an edit keeps all of them. */
   placeholders: string[];
+  /** The last change to this message; null if none was recorded. */
+  last_edit: ReplyEdit | null;
 }
 
 export interface Replies {
@@ -268,6 +280,8 @@ export interface Replies {
   messages: ReplyMessage[];
   where_labels: Record<ReplyWhere, string>;
   max_length: number;
+  /** The store's latest reply text change; null if none was recorded. */
+  last_edit: ReplyEdit | null;
 }
 
 /** The messages as a CSV file to fill in (reply_csv.py). */

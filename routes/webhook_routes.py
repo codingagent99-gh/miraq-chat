@@ -506,12 +506,26 @@ def woocommerce_channel_link(license_id):
 
 # ── Bot replies (the plugin's Bot replies tab) ───────────────────────────────
 
+def _remember_store_timezone(tenant_row, value) -> None:
+    """The plugin sends its site time zone (?tz= on GETs, "timezone" in a
+    save) so edit times show in it; saved when new."""
+    import store_timezone
+    if not store_timezone.remember(tenant_row, value):
+        return
+    try:
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        logger.warning(f"store time zone not saved | tenant={tenant_row.tenant_id} | {type(e).__name__}: {e}")
+
+
 @webhook_bp.route("/webhooks/woocommerce/<license_id>/replies", methods=["GET"])
 def woocommerce_replies(license_id):
     tenant_row, err = _store_call(license_id, "replies-list", "RepliesList")
     if err:
         return err
     import reply_texts
+    _remember_store_timezone(tenant_row, request.args.get("tz"))
     return jsonify(reply_texts.admin_payload(tenant_row.features)), 200
 
 
@@ -525,8 +539,12 @@ def woocommerce_replies_save(license_id):
     edits = payload.get("replies") if isinstance(payload, dict) else None
     if not isinstance(edits, dict):
         return jsonify({"error": "malformed payload"}), 400
+    import store_timezone
+    store_timezone.remember(tenant_row, payload.get("timezone"))
+    who = reply_texts.editor(payload.get("editor") if isinstance(payload.get("editor"), str) else "",
+                             "wordpress")
     try:
-        errors = reply_texts.apply_to_tenant(tenant_row, edits)
+        errors = reply_texts.apply_to_tenant(tenant_row, edits, who)
         if errors:
             return jsonify({"error": "Some messages couldn't be saved. Fix the ones marked and save again.",
                             "errors": errors}), 400
@@ -546,6 +564,7 @@ def woocommerce_replies_csv(license_id):
     if err:
         return err
     import reply_csv
+    _remember_store_timezone(tenant_row, request.args.get("tz"))
     return jsonify({"filename": reply_csv.FILENAME, "content": reply_csv.build(tenant_row.features)}), 200
 
 

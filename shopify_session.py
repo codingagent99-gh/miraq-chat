@@ -55,6 +55,11 @@ _SHOP_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9\-]*\.myshopify\.com$")
 _TOKEN_EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange"
 _ID_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:id_token"
 _OFFLINE_TOKEN_TYPE = "urn:shopify:params:oauth:token-type:offline-access-token"
+_ONLINE_TOKEN_TYPE = "urn:shopify:params:oauth:token-type:online-access-token"
+
+# (shop, staff user id) -> (name, time.time() when to ask Shopify again)
+_STAFF_NAMES: dict = {}
+_STAFF_NAME_SECONDS = 12 * 3600
 
 
 class SessionTokenError(Exception):
@@ -152,6 +157,57 @@ def verify_session_token(token: str, now: Optional[float] = None) -> Tuple[str, 
         raise SessionTokenError("iss and dest disagree")
 
     return shop, app
+
+
+def session_user_id(token: str) -> str:
+    """The staff member's user id ("sub") in a session token
+    verify_session_token() has accepted; "" if there is none."""
+    try:
+        claims = json.loads(_b64url_decode(token.split(".")[1]))
+    except Exception:
+        return ""
+    return str(claims.get("sub") or "") if isinstance(claims, dict) else ""
+
+
+def staff_name(shop: str, app: AppCredentials, session_token: str) -> str:
+    """
+    The name of the staff member behind a session token verify_session_token()
+    has accepted, for "last edited by" lines. Token exchange for an online
+    (per-user) token returns it as associated_user; the token itself isn't
+    kept. Cached per shop and user. "" when Shopify doesn't say; callers save
+    anyway.
+    """
+    user_id = session_user_id(session_token)
+    if not user_id:
+        return ""
+    cached = _STAFF_NAMES.get((shop, user_id))
+    if cached and cached[1] > time.time():
+        return cached[0]
+    try:
+        resp = http_requests.post(
+            f"https://{shop}/admin/oauth/access_token",
+            json={
+                "client_id": app.client_id,
+                "client_secret": app.client_secret,
+                "grant_type": _TOKEN_EXCHANGE_GRANT,
+                "subject_token": session_token,
+                "subject_token_type": _ID_TOKEN_TYPE,
+                "requested_token_type": _ONLINE_TOKEN_TYPE,
+            },
+            headers={"Accept": "application/json"},
+            timeout=10,
+        )
+        user = (resp.json() or {}).get("associated_user") if resp.status_code < 400 else None
+    except Exception as e:
+        logger.warning(f"shopify staff name: lookup failed | shop={shop} | {type(e).__name__}: {e}")
+        return ""
+    if not isinstance(user, dict):
+        logger.warning(f"shopify staff name: no user in answer | shop={shop} | status={resp.status_code}")
+        return ""
+    name = " ".join(p for p in (str(user.get("first_name") or "").strip(),
+                                str(user.get("last_name") or "").strip()) if p)
+    _STAFF_NAMES[(shop, user_id)] = (name, time.time() + _STAFF_NAME_SECONDS)
+    return name
 
 
 def exchange_for_offline_token(shop: str, app: AppCredentials, session_token: str) -> dict:

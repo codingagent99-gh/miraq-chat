@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ApiError, checkRepliesCsv, fetchReplies, fetchRepliesCsv, saveReplies } from "../api";
-import type { Replies, RepliesCsvProblem, ReplyMessage } from "../types";
+import type { Replies, RepliesCsvProblem, ReplyEdit, ReplyMessage } from "../types";
 import AppPage from "../components/AppPage";
 import SaveBar from "../components/SaveBar";
 import { useLoadingBar } from "../components/loading";
@@ -17,6 +17,9 @@ import { useLoadingBar } from "../components/loading";
 // download has the default and the store's saved text per message; an upload
 // is read by the backend and its texts fill the boxes, to save as usual. The
 // Export and Import buttons are in the page header.
+//
+// Who last changed each message, and when, shows under its box; the latest
+// change shows at the top, with a pointer to Export for the current file.
 
 type LoadState =
   | { kind: "loading" }
@@ -105,6 +108,10 @@ function downloadText(filename: string, content: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** "Diya", "Diya (WhatsApp)", "WhatsApp" or "" (matches the file's "Edited by"). */
+const editedBy = (e: ReplyEdit) =>
+  e.via === "whatsapp" ? (e.by ? `${e.by} (WhatsApp)` : "WhatsApp") : e.by;
+
 const draftsFrom = (saved: Replies) =>
   Object.fromEntries(saved.messages.map((m) => [m.key, m.text]));
 
@@ -163,6 +170,13 @@ const MessageEditor = memo(function MessageEditor({
             Reset to default
           </s-button>
         </s-stack>
+      )}
+      {message.last_edit && (
+        <s-text color="subdued">
+          {editedBy(message.last_edit)
+            ? `Last edited by ${editedBy(message.last_edit)} · ${message.last_edit.on}`
+            : `Last edited ${message.last_edit.on}`}
+        </s-text>
       )}
     </s-stack>
   );
@@ -379,6 +393,17 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
           setFileProblems([]);
         }}
       />
+
+      {saved.last_edit && (
+        <s-banner tone="info">
+          <s-paragraph>
+            {editedBy(saved.last_edit)
+              ? `Last edited by ${editedBy(saved.last_edit)} on ${saved.last_edit.on}.`
+              : `Last edited on ${saved.last_edit.on}.`}{" "}
+            Click Export to get the latest version.
+          </s-paragraph>
+        </s-banner>
+      )}
 
       <s-section>
         <s-stack gap="base">

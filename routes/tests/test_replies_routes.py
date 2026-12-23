@@ -66,13 +66,13 @@ def test_shopify_get_lists_every_message(shopify):
 def test_shopify_save_then_reset(shopify, tenant):
     r = shopify.post("/shopify/admin/replies", json={"replies": {"cart.show": "Your cart:"}})
     assert r.status_code == 200 and shopify.commits == [True]
-    assert tenant.features == {"handoff": {"enabled": False}, "replies": {"cart.show": "Your cart:"}}
+    assert tenant.features["replies"] == {"cart.show": "Your cart:"}
     row = next(m for m in r.get_json()["messages"] if m["key"] == "cart.show")
     assert row["edited"] is True and row["text"] == "Your cart:"
 
     r = shopify.post("/shopify/admin/replies", json={"replies": {"cart.show": ""}})
     assert r.status_code == 200
-    assert tenant.features == {"handoff": {"enabled": False}}
+    assert "replies" not in tenant.features and tenant.features["handoff"] == {"enabled": False}
 
 
 def test_shopify_save_refuses_a_bad_text_and_saves_nothing(shopify, tenant):
@@ -212,3 +212,36 @@ def test_shopify_csv_check_reads_an_excel_file(shopify):
     r = shopify.post("/shopify/admin/replies/csv-check",
                      json={"content_b64": base64.b64encode(out.getvalue()).decode()})
     assert r.status_code == 200 and r.get_json()["texts"] == {"cart.show": "Your basket:"}
+
+
+# ── who edited ──
+
+def test_shopify_save_records_the_staff_member(shopify, tenant, monkeypatch):
+    import routes.shopify_admin as sa
+    monkeypatch.setattr(sa, "staff_name", lambda shop, app, token: "Diya K")
+    tenant.features["store_timezone"] = "Asia/Kolkata"
+    r = shopify.post("/shopify/admin/replies", json={"replies": {"cart.show": "Your cart:"}})
+    meta = tenant.features["replies_meta"]["cart.show"]
+    assert (meta["by"], meta["via"]) == ("Diya K", "shopify")
+    body = r.get_json()
+    assert body["last_edit"]["by"] == "Diya K" and body["last_edit"]["on"].endswith("IST")
+    row = next(m for m in body["messages"] if m["key"] == "cart.show")
+    assert row["last_edit"] == body["last_edit"]
+
+
+def test_plugin_save_records_the_user_and_site_time_zone(plugin, tenant):
+    body = json.dumps({"replies": {"cart.show": "Your cart:"}, "editor": "Ravi S",
+                       "timezone": "Asia/Kolkata"}).encode()
+    r = plugin("POST", "replies-save", body)
+    assert r.status_code == 200
+    assert tenant.features["store_timezone"] == "Asia/Kolkata"
+    meta = tenant.features["replies_meta"]["cart.show"]
+    assert (meta["by"], meta["via"]) == ("Ravi S", "wordpress")
+    assert r.get_json()["last_edit"]["on"].endswith("IST")
+
+
+def test_plugin_get_learns_the_site_time_zone(plugin, tenant):
+    assert plugin("GET", "replies-list", path="replies?tz=%2B05%3A30").status_code == 200
+    assert tenant.features["store_timezone"] == "+05:30" and plugin.commits == [True]
+    assert plugin("GET", "replies-list", path="replies?tz=Not%2FAZone").status_code == 200
+    assert tenant.features["store_timezone"] == "+05:30" and plugin.commits == [True]
