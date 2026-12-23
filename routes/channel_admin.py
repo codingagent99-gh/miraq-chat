@@ -21,7 +21,7 @@ from flask import Blueprint, Response, request
 import channel_admin as ca
 from channel_link import public_base_url
 from chat_logger import get_logger
-from routes.channel_link import _page, _store_label
+from routes.channel_link import _page
 from store_registry import bind_tenant_db
 
 logger = get_logger("miraq_chat")
@@ -77,7 +77,7 @@ def channel_admin_start():
         return _error_page(_EXPIRED, 410)
     shopify = (tenant.ecommerce_backend or "") == "shopify"
     url = _shopify_authorize_url(tenant, state) if shopify else ca.store_link_url(tenant, state)
-    store = html.escape(_store_label(tenant))
+    store = html.escape(ca.store_display_name(tenant))
     number = html.escape(ca.mask_number(row.channel_user_id))
     where = "Shopify admin" if shopify else "your WordPress admin"
     return _page("Link WhatsApp", (
@@ -127,7 +127,7 @@ def shopify_callback(shop: str, code: str, state: str, app):
         return _error_page(_EXPIRED, 410)
     row = ca.pending_request(state)
     number = html.escape(ca.mask_number(row.channel_user_id))
-    store = html.escape(_store_label(tenant))
+    store = html.escape(ca.store_display_name(tenant))
     logger.info(f"channel_admin: staff login confirmed | tenant={tenant.tenant_id}")
     return _page("Link WhatsApp", (
         f"<h1>Link WhatsApp {number}?</h1>"

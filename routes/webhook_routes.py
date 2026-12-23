@@ -598,7 +598,6 @@ def woocommerce_channel_admin_request(license_id):
     if err:
         return err
     import channel_admin
-    from routes.channel_link import _store_label
     state = (request.args.get("s") or "").strip()
     if not _admin_state_for(tenant_row, state):
         return jsonify({"error": _ADMIN_LINK_EXPIRED}), 410
@@ -607,7 +606,7 @@ def woocommerce_channel_admin_request(license_id):
     if row is None:
         return jsonify({"error": _ADMIN_LINK_EXPIRED}), 410
     return jsonify({"number": channel_admin.mask_number(row.channel_user_id),
-                    "store": _store_label(tenant_row)}), 200
+                    "store": channel_admin.store_display_name(tenant_row)}), 200
 
 
 @webhook_bp.route("/webhooks/woocommerce/<license_id>/channel-admin-link", methods=["POST"])

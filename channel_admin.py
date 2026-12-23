@@ -192,6 +192,41 @@ def sign_in_available(tenant) -> bool:
             and bool(site_key.public_key_b64(tenant)))
 
 
+def store_display_name(tenant) -> str:
+    """
+    The store's name as its admin knows it, for the link pages:
+      1. the store's own name (Shopify shop name / WordPress site title), from
+         its catalog loader when that is in memory (not built for this);
+      2. the name of the store's connected WhatsApp Business account;
+      3. the myshopify handle or site domain (routes/channel_link._store_label).
+    """
+    try:
+        from store_registry import get_tenant_registry
+        registry = get_tenant_registry()
+        if registry is not None:
+            for tenant_id, loader in registry.resident_loaders():
+                if tenant_id == str(tenant.tenant_id):
+                    name = str(getattr(loader, "store_name", "") or "").strip()
+                    if name:
+                        return name
+                    break
+    except Exception as e:
+        logger.warning(f"channel_admin: store name from loader failed | tenant={tenant.tenant_id} | {e}")
+    try:
+        from models.channel_connection import ChannelConnection
+        connection = (ChannelConnection.query
+                      .filter_by(tenant_id=tenant.tenant_id, channel="whatsapp", status="active")
+                      .first())
+        name = str(getattr(connection, "display_name", "") or "").strip() if connection else ""
+        # display_name can be the bare number when Meta gave no verified name.
+        if name and not re.fullmatch(r"[\d\s+()-]+", name):
+            return name
+    except Exception as e:
+        logger.warning(f"channel_admin: store name from WhatsApp failed | tenant={tenant.tenant_id} | {e}")
+    from routes.channel_link import _store_label
+    return _store_label(tenant)
+
+
 def store_link_url(tenant, state: str) -> str:
     """WooCommerce: the plugin's link page in wp-admin."""
     from urllib.parse import urlencode
