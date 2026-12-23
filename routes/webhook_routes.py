@@ -94,8 +94,10 @@ POST /webhooks/woocommerce/<license_id>/channel-admin-link
     The plugin's "Link WhatsApp" page in wp-admin (plugin 1.0.21+, for
     administrators and shop managers; channel_admin.py). GET answers what is
     being linked, {"number", "store"}, or {"error"} with 410 once the link
-    expired or was used. POST {"state", "name"} uses the state once and makes
-    that WhatsApp number a store admin. Signed with purposes
+    expired or was used. POST {"state", "name"} uses the state once, makes
+    that WhatsApp number a store admin and sends it the admin menu; answers
+    {"number", "notified", "chat_url"} (chat_url "" when the store's number
+    isn't saved). Signed with purposes
     "channel-admin-request" and "channel-admin-link".
 
 GET  /webhooks/woocommerce/<license_id>/channel-admins
@@ -627,8 +629,14 @@ def woocommerce_channel_admin_link(license_id):
     if row is None:
         return jsonify({"error": _ADMIN_LINK_EXPIRED}), 410
     channel_admin.link_admin(row.channel, row.channel_user_id, name)
-    logger.info(f"ChannelAdminLink: linked | tenant={license_id} | {row.channel}")
-    return jsonify({"number": channel_admin.mask_number(row.channel_user_id)}), 200
+    import whatsapp_push
+    sent = channel_admin.notify_linked(tenant_row, row.channel_user_id)
+    logger.info(f"ChannelAdminLink: linked | tenant={license_id} | {row.channel} | message_sent={sent}")
+    return jsonify({
+        "number": channel_admin.mask_number(row.channel_user_id),
+        "notified": sent,
+        "chat_url": whatsapp_push.chat_url(whatsapp_push.connection(tenant_row)),
+    }), 200
 
 
 @webhook_bp.route("/webhooks/woocommerce/<license_id>/channel-admins", methods=["GET"])

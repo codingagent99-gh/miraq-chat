@@ -466,6 +466,13 @@ def handle(tenant, channel: str, user_id: str, message: str,
     return _save(tenant, admin, user_id, waiting)
 
 
+def notify_linked(tenant, channel_user_id: str) -> bool:
+    """Send the admin menu to the number just linked (whatsapp_push.py), so the
+    admin needn't send "admin" first. True if sent."""
+    import whatsapp_push
+    return whatsapp_push.send(tenant, channel_user_id, [_menu(channel_user_id)])
+
+
 def _menu(user_id: str) -> dict:
     from channels import whatsapp as wa
     from channels.common import ReplyOption, encode_reply_id

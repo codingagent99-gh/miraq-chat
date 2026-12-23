@@ -55,7 +55,9 @@ def app(monkeypatch, tenant):
     with app.app_context():
         monkeypatch.setattr(models.Tenant, "query",
                             SimpleNamespace(get=lambda key: tenant if key == tenant.tenant_id else None))
-        db.metadata.create_all(bind=db.engine, tables=[ChannelAdmin.__table__, ChannelAdminRequest.__table__])
+        from models.channel_connection import ChannelConnection
+        db.metadata.create_all(bind=db.engine, tables=[ChannelAdmin.__table__, ChannelAdminRequest.__table__,
+                                                       ChannelConnection.__table__])
         yield app
         db.session.remove()
 
@@ -141,11 +143,66 @@ def test_staff_login_then_link(app, tenant, oauth):
     client = app.test_client()
     assert client.post(ca.CONFIRM_PATH, data={"s": state, "c": "wrong"}).status_code == 410
     r = client.post(ca.CONFIRM_PATH, data={"s": state, "c": code})
-    assert r.status_code == 200 and "WhatsApp linked" in r.get_data(as_text=True)
+    page = r.get_data(as_text=True)
+    assert r.status_code == 200 and "WhatsApp linked" in page
+    # No WhatsApp connection saved: nothing sent, the old wording, no back button.
+    assert "send <strong>admin</strong>" in page and "Back to WhatsApp chat" not in page
     with app.test_request_context("/"):
         admin = ca.find_admin("whatsapp", NUMBER)
         assert admin is not None and admin.admin_name == "Asha Rao"
     assert client.post(ca.CONFIRM_PATH, data={"s": state, "c": code}).status_code == 410
+
+
+@pytest.fixture()
+def whatsapp(app, tenant, monkeypatch):
+    """The store's WhatsApp connection, and the webhook service's
+    /internal/send-message (answer in whatsapp["status"]; posts in whatsapp["posts"])."""
+    import requests
+    from models.channel_connection import ChannelConnection
+    monkeypatch.setenv("WHATSAPP_WEBHOOK_URL", "https://wh.example/")
+    db.session.add(ChannelConnection(tenant_id=tenant.tenant_id, channel="whatsapp",
+                                     external_account_id="1066", status="active",
+                                     phone_display="+91 98000 00001"))
+    db.session.commit()
+    sent = {"status": 200, "posts": []}
+    other_post = requests.post          # the staff login's token exchange, when faked
+
+    def post(url, **kw):
+        if not url.startswith("https://wh.example/"):
+            return other_post(url, **kw)
+        sent["posts"].append((url, kw["json"]))
+        return SimpleNamespace(status_code=sent["status"], json=lambda: {"sent": sent["status"] == 200})
+
+    monkeypatch.setattr(requests, "post", post)
+    return sent
+
+
+def test_staff_login_link_sends_the_admin_menu(app, tenant, oauth, whatsapp):
+    oauth["payload"] = {"access_token": "x", "associated_user": {"id": 7, "first_name": "Asha"}}
+    state = _state(app, tenant)
+    code = _callback(app, state).get_data(as_text=True).split("name='c' value='", 1)[1].split("'", 1)[0]
+    page = app.test_client().post(ca.CONFIRM_PATH, data={"s": state, "c": code}).get_data(as_text=True)
+    assert "We've sent you a message on WhatsApp" in page
+    assert "href='https://wa.me/919800000001'>Back to WhatsApp chat" in page and "window.close()" in page
+    [(url, body)] = whatsapp["posts"]
+    assert url == "https://wh.example/internal/send-message"
+    assert body["channel_account_id"] == "1066" and body["recipient_id"] == NUMBER
+    [menu] = body["messages"]
+    assert menu["interactive"]["body"]["text"].startswith("You're signed in as a store admin.")
+    assert [b["reply"]["title"] for b in menu["interactive"]["action"]["buttons"]] == \
+        ["Export reply text", "Admin sign out"]
+
+
+def test_link_page_when_the_message_isnt_sent(app, tenant, oauth, whatsapp):
+    whatsapp["status"] = 500
+    oauth["payload"] = {"access_token": "x", "associated_user": {"id": 7}}
+    state = _state(app, tenant)
+    code = _callback(app, state).get_data(as_text=True).split("name='c' value='", 1)[1].split("'", 1)[0]
+    page = app.test_client().post(ca.CONFIRM_PATH, data={"s": state, "c": code}).get_data(as_text=True)
+    assert "WhatsApp linked" in page and "send <strong>admin</strong>" in page
+    assert "We've sent you" not in page and "https://wa.me/919800000001" in page
+    with app.test_request_context("/"):
+        assert ca.find_admin("whatsapp", NUMBER) is not None
 
 
 def test_callback_without_a_staff_user_links_nothing(app, tenant, oauth):
@@ -214,7 +271,7 @@ def test_plugin_link_flow(app, tenant, plugin):
     assert r.status_code == 200 and r.get_json() == {"number": "+9198\u2022\u2022\u2022\u2022\u2022210",
                                                      "store": "tiles.example"}
     r = plugin.post("/webhooks/woocommerce/L1/channel-admin-link", json={"state": state, "name": "Asha"})
-    assert r.status_code == 200
+    assert r.status_code == 200 and r.get_json()["notified"] is False and r.get_json()["chat_url"] == ""
     assert plugin.post("/webhooks/woocommerce/L1/channel-admin-link",
                        json={"state": state, "name": "Asha"}).status_code == 410
     assert plugin.get(f"/webhooks/woocommerce/L1/channel-admin-request?s={state}").status_code == 410
@@ -224,6 +281,15 @@ def test_plugin_link_flow(app, tenant, plugin):
     assert r.status_code == 200 and r.get_json()["admins"] == []
     assert plugin.purposes == ["channel-admin-request", "channel-admin-link", "channel-admin-link",
                                "channel-admin-request", "channel-admins-list", "channel-admins-remove"]
+
+
+def test_plugin_link_sends_the_admin_menu(app, tenant, plugin, whatsapp):
+    state = _state(app, tenant)
+    r = plugin.post("/webhooks/woocommerce/L1/channel-admin-link", json={"state": state, "name": "Asha"})
+    assert r.status_code == 200
+    assert r.get_json() == {"number": "+9198\u2022\u2022\u2022\u2022\u2022210", "notified": True,
+                            "chat_url": "https://wa.me/919800000001"}
+    assert whatsapp["posts"][0][1]["recipient_id"] == NUMBER
 
 
 def test_plugin_refuses_another_stores_state(app, tenant, plugin):

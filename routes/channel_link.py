@@ -203,6 +203,37 @@ def _signed_in_options(tenant) -> list:
     return list(SIGNED_IN_OPTIONS)
 
 
+def _channel_name(channel: str) -> str:
+    """The channel as people write it: "WhatsApp", "Instagram"."""
+    return {"whatsapp": "WhatsApp", "instagram": "Instagram"}.get(channel, channel.capitalize())
+
+
+def _signed_in_text(link) -> str:
+    return (f"✅ You're signed in as {link.email_display or 'your account'}. "
+            "Not you? Reply Sign out.")
+
+
+def _send_whatsapp_signed_in_message(tenant, link, channel_user_id: str, options) -> bool:
+    """
+    WhatsApp: the same "You're signed in" message, with the options drawn by
+    the WhatsApp renderer (buttons, or a list when a title is too long). Sent
+    through the WhatsApp webhook service (whatsapp_push.py). True if sent; then
+    the one-time "Signed in as" notice is marked as shown.
+    """
+    import whatsapp_push
+    from channels import RENDERERS
+    from channels.common import build_turn
+    from models import db
+
+    turn = build_turn({"bot_message": _signed_in_text(link), "suggestions": list(options)},
+                      max_products=0)
+    if not whatsapp_push.send(tenant, channel_user_id, RENDERERS["whatsapp"](turn, channel_user_id)):
+        return False
+    link.notice_pending = False
+    db.session.commit()
+    return True
+
+
 def _send_signed_in_message(connection, link, channel_user_id: str, options=SIGNED_IN_OPTIONS) -> bool:
     """
     Tell the shopper in the Instagram chat that they're signed in, with the
@@ -229,8 +260,7 @@ def _send_signed_in_message(connection, link, channel_user_id: str, options=SIGN
     from app_config import CHANNEL_API_KEY
     from models import db
 
-    text = (f"✅ You're signed in as {link.email_display or 'your account'}. "
-            "Not you? Reply Sign out.")
+    text = _signed_in_text(link)
     try:
         resp = requests.post(
             f"{webhook_url}/internal/send-message",
@@ -305,7 +335,7 @@ def channel_link_start():
         logger.error(f"channel_link: start failed | tenant={tenant.tenant_id} | {e}")
         return _error_page(e.user_message, 502)
 
-    channel = html.escape(row.channel.capitalize())
+    channel = html.escape(_channel_name(row.channel))
     store = html.escape(_start_page_store_name(tenant, row.channel))
     return _page("Sign in", (
         f"<h1>Link your {channel} chat to use MiraQ Shopper</h1>"
@@ -351,7 +381,10 @@ def channel_link_callback():
 
 
 def notify_signed_in(tenant, row, link) -> bool:
-    """Instagram: send the "You're signed in" message in the chat. True if sent."""
+    """Instagram, WhatsApp: send the "You're signed in" message in the chat. True if sent."""
+    if row.channel == "whatsapp":
+        return _send_whatsapp_signed_in_message(tenant, link, row.channel_user_id,
+                                                _signed_in_options(tenant))
     if row.channel != "instagram":
         return False
     return _send_signed_in_message(_instagram_connection(tenant), link, row.channel_user_id,
@@ -369,18 +402,31 @@ def channel_link_done():
     link = cl.find_link(row.channel, row.channel_user_id) if row is not None else None
     if row is None or link is None:
         return _error_page("This sign-in link has expired or was already used.", 410)
-    # The completion call sent the Instagram message; it clears notice_pending.
-    sent = row.channel == "instagram" and not link.notice_pending
+    # The completion call sent the chat message; it clears notice_pending.
+    sent = row.channel in ("instagram", "whatsapp") and not link.notice_pending
     return _signed_in_page(tenant, row, link, sent)
 
 
 def _signed_in_page(tenant, row, link, sent: bool):
     """The "You're signed in" page, for both stores' sign-ins."""
-    channel = html.escape(row.channel.capitalize())
+    channel = html.escape(_channel_name(row.channel))
     linked_to = (f"<p>Your {channel} chat is now linked to "
                  f"<strong>{html.escape(link.email_display or 'your account')}</strong>.</p>")
     sign_out_hint = "<p class='muted'>To sign out of the chat later, reply “Sign out”.</p>"
     resend_hint = f"<p>Go back to {channel} and send your question again, for example “show my orders”.</p>"
+
+    if row.channel == "whatsapp":
+        import whatsapp_push
+        chat_url = whatsapp_push.chat_url(whatsapp_push.connection(tenant))
+        next_step = ("<p>We've sent you a message on WhatsApp. You can close this page "
+                     "and carry on in the chat.</p>"
+                     if sent else resend_hint)
+        back = (f"<p><a class='btn' href='{html.escape(chat_url)}'>Back to WhatsApp chat</a></p>"
+                if chat_url else "")
+        return _page("Signed in", (
+            "<h1>You're signed in</h1>" + linked_to + next_step + back + sign_out_hint
+            + _close_script()
+        ), icon="success")
 
     if row.channel != "instagram":
         return _page("Signed in", "<h1>You're signed in</h1>" + linked_to + resend_hint + sign_out_hint,

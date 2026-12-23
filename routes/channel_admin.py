@@ -19,9 +19,10 @@ import requests as http_requests
 from flask import Blueprint, Response, request
 
 import channel_admin as ca
+import whatsapp_push
 from channel_link import public_base_url
 from chat_logger import get_logger
-from routes.channel_link import _page
+from routes.channel_link import _close_script, _page
 from store_registry import bind_tenant_db
 
 logger = get_logger("miraq_chat")
@@ -156,16 +157,23 @@ def channel_admin_confirm():
     if row is None:
         return _error_page(_EXPIRED, 410)
     ca.link_admin(row.channel, row.channel_user_id, row.admin_name or "")
-    logger.info(f"channel_admin: linked | tenant={tenant.tenant_id} | {row.channel}")
-    return done_page(row.channel_user_id)
+    sent = ca.notify_linked(tenant, row.channel_user_id)
+    logger.info(f"channel_admin: linked | tenant={tenant.tenant_id} | {row.channel} | message_sent={sent}")
+    return done_page(row.channel_user_id, sent, whatsapp_push.chat_url(whatsapp_push.connection(tenant)))
 
 
-def done_page(channel_user_id: str):
+def done_page(channel_user_id: str, sent: bool = False, chat_url: str = ""):
     number = html.escape(ca.mask_number(channel_user_id))
+    next_step = ("<p>We've sent you a message on WhatsApp. You can close this page "
+                 "and carry on in the chat.</p>"
+                 if sent else
+                 "<p>Go back to WhatsApp and send <strong>admin</strong>.</p>")
+    back = (f"<p><a class='btn' href='{html.escape(chat_url)}'>Back to WhatsApp chat</a></p>"
+            if chat_url else "")
     return _page("WhatsApp linked", (
         "<h1>WhatsApp linked</h1>"
         f"<p><strong>{number}</strong> can now manage the reply text.</p>"
-        "<p>Go back to WhatsApp and send <strong>admin</strong>.</p>"
+        + next_step + back + _close_script()
     ), icon="success")
 
 
