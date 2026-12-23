@@ -16,7 +16,7 @@ import { useLoadingBar } from "../components/loading";
 // The same messages can be filled in as a CSV or Excel (.xlsx) file (reply_csv.py): the
 // download has the default and the store's saved text per message; an upload
 // is read by the backend and its texts fill the boxes, to save as usual. The
-// Export and Import buttons are in the page header.
+// Export and Import buttons are at the top of the page content.
 //
 // Who last changed each message, and when, shows under its box; the latest
 // change shows at the top, with a pointer to Export for the current file.
@@ -344,10 +344,11 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
   );
   const editedCount = saved.messages.filter((m) => m.edited).length;
 
+  // In the page, not the header: Shopify draws header buttons outside the app's
+  // frame, and a click passed on from there can't open the file chooser.
   const csvActions = (
-    <>
+    <s-stack direction="inline" gap="base">
       <s-button
-        slot="secondary-actions"
         icon="export"
         accessibilityLabel="Export as CSV"
         loading={downloading}
@@ -356,7 +357,6 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
         Export
       </s-button>
       <s-button
-        slot="secondary-actions"
         icon="import"
         accessibilityLabel="Import CSV or Excel file"
         loading={reading}
@@ -365,7 +365,7 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
       >
         Import
       </s-button>
-    </>
+    </s-stack>
   );
 
   return page(
@@ -404,6 +404,8 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
           </s-paragraph>
         </s-banner>
       )}
+
+      {csvActions}
 
       <s-section>
         <s-stack gap="base">
@@ -496,6 +498,5 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
         );
       })}
     </>,
-    csvActions,
   );
 }
