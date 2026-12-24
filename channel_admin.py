@@ -64,6 +64,7 @@ PENDING_MINUTES = 30
 FILE_LINK_MINUTES = 30
 ADMIN_TTL_DAYS = 90
 MAX_LISTED_PROBLEMS = 10
+MAX_RECOMMENDED_CHARS = 700
 
 START_PATH = "/channel-admin/start"
 CONFIRM_PATH = "/channel-admin/confirm"
@@ -517,6 +518,23 @@ def problems_text(problems: List[dict], intro: str) -> str:
     return "\n".join(lines)
 
 
+def _recommended_text(texts: dict, features) -> str:
+    """The recommended placeholders the file removes, by message; "" if none.
+    Kept short: WhatsApp allows 1024 characters in a message with buttons."""
+    import reply_texts
+    dropped = reply_texts.dropped(texts, features)
+    if not dropped:
+        return ""
+    lines = []
+    for key, names in dropped.items():
+        line = f"• {reply_texts.get_message(key).label}: " + ", ".join("{" + n + "}" for n in names)
+        if sum(len(x) + 1 for x in lines) + len(line) > MAX_RECOMMENDED_CHARS:
+            lines.append(f"…and {len(dropped) - len(lines)} more.")
+            break
+        lines.append(line)
+    return "\n\nWe recommend keeping these in the text:\n" + "\n".join(lines) + "\n\n"
+
+
 def _import(tenant, admin, user_id: str, data: bytes, filename: str) -> List[dict]:
     import reply_csv
     from channels import whatsapp as wa
@@ -526,7 +544,7 @@ def _import(tenant, admin, user_id: str, data: bytes, filename: str) -> List[dic
     if name and not name.endswith(FILE_TYPES):
         return [wa.text_message(user_id, WRONG_TYPE)]
     try:
-        result = reply_csv.check_upload(data, tenant.features)
+        result = reply_csv.check_upload(data, tenant.features, admin.admin_name or "")
     except reply_csv.CsvError as e:
         logger.info(f"channel_admin: file refused | tenant={tenant.tenant_id} | {e.kind}")
         _clear_pending(admin)
@@ -548,8 +566,9 @@ def _import(tenant, admin, user_id: str, data: bytes, filename: str) -> List[dic
 
     from channels.common import ReplyOption, encode_reply_id
     count = result["changed"]
-    body = (f"{count} {_plural(count, 'message')} will change. "
-            "Reply *SAVE* to apply, or *CANCEL*.")
+    body = (f"{count} {_plural(count, 'message')} will change."
+            + (_recommended_text(result["texts"], tenant.features) or " ")
+            + "Reply *SAVE* to apply, or *CANCEL*.")
     return [wa.buttons_message(user_id, body, [
         ReplyOption(encode_reply_id("s", CMD_SAVE), "Save"),
         ReplyOption(encode_reply_id("s", CMD_CANCEL), "Cancel"),

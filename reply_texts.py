@@ -16,9 +16,13 @@ tenants.features["replies_meta"] = {key: {"by", "at", "via"}} ("at" in UTC;
 reply text file. Edits made before that was kept have no entry.
 
 Rules for an edited text (validate()):
-  - it keeps the default's placeholders: they can move, none added or removed;
+  - it keeps the placeholders the message can't work without (REQUIRED);
+  - it uses no placeholder the default doesn't have;
   - at most MAX_LENGTH characters;
   - an empty text, or one equal to the default, resets the message.
+
+The default's other placeholders are recommended: an edit that drops one can
+be saved, after the admin has seen a notice about it (notices()).
 
 At send time a saved text that can't be filled (for example a placeholder was
 renamed in a later code change) falls back to the default and is logged.
@@ -222,7 +226,192 @@ def admin_payload(features: Optional[dict]) -> dict:
         "where_labels": WHERE_LABELS,
         "max_length": MAX_LENGTH,
         "last_edit": last_edit(features),
+        "guide_heading": GUIDE_HEADING,
     }
+
+
+# ── Guidance for placeholders ──────────────────────────────────────────────
+# What each placeholder is filled in with, shown under each message on the
+# admin pages and in the reply text file, so an admin knows what to keep and
+# how to write around it. (meaning, example); example may be "".
+
+PLACEHOLDER_GUIDE = {
+    "account_url": ("the link to the shopper's account page", ""),
+    "action": ("USE or EXCLUDE, whichever the chat thinks the shopper meant", ""),
+    "address": ("the address the shopper typed", "12 MG Road, Pune"),
+    "address_url": ("the link to the shopper's address page", ""),
+    "as_email": ("\" as\" and the shopper's email, or nothing. Put it straight after \"signed in\"", ""),
+    "bot_name": ("the chat assistant's name", ""),
+    "categories": ("the categories the product is in", "Wall Tiles"),
+    "category": ("a category name", "Floor Tiles"),
+    "channel": ("Instagram or WhatsApp", ""),
+    "checkout_url": ("the checkout link. Keep it inside the link brackets, as in [text]({checkout_url})", ""),
+    "corrected": ("the corrected spelling", "marble"),
+    "corrections": ("the words that were corrected, and what they were changed to", ""),
+    "count": ("a number", "12"),
+    "currency": ("the currency symbol. Keep it right before the amount", "₹"),
+    "current_filters": ("the filters already in use", "Colour: White"),
+    "current_value": ("the option the shopper is already looking at", "Matte"),
+    "customer": ("the customer this order line is for", "Asha"),
+    "email": ("the shopper's email", "asha@example.com"),
+    "filter": ("the filter searched for", "white marble"),
+    "filters": ("the filters the shopper chose", "Colour: White, Finish: Matte"),
+    "first": ("the number of the first topic shown", "1"),
+    "for_handle": ("\" for \" and the shopper's Instagram name, or nothing. Put it straight after \"team\"", ""),
+    "is_are": ("\"is\" for one, \"are\" for more", ""),
+    "item": ("the product, with its option if one was chosen", "Harmony White (Matte)"),
+    "items": ("the products", "Harmony White, Coral Grey"),
+    "last": ("the number of the last topic shown", "8"),
+    "limit": ("the number of free questions a day", ""),
+    "line": ("the order line it's about: customer and quantity", "Asha × 20"),
+    "link": ("the link. Keep it inside the link brackets, as in [text]({link})", ""),
+    "login_url": ("the sign-in link", ""),
+    "max": ("the most different products a cart can hold", ""),
+    "missing_options": ("the option still needed", "Size"),
+    "new_filter": ("the filter just added", "Finish: Glossy"),
+    "new_filters": ("the filters the shopper just asked for", "Finish: Glossy"),
+    "new_order_number": ("the new order's number, without the #", "1043"),
+    "new_value": ("the option the shopper just asked for", "Glossy"),
+    "option": ("the option the shopper typed", "900x900"),
+    "option_type": ("the kind of option", "size"),
+    "options": ("the options asked for", "Glossy, 300x300"),
+    "options_set": ("the options already chosen", "Matte"),
+    "order_number": ("the order number, without the #", "1042"),
+    "order_or_orders": ("\"order\" for one, \"orders\" for more", ""),
+    "original": ("what the shopper typed", "marbel"),
+    "page": ("the page's title", "Shipping Policy"),
+    "payment_method": ("the payment method", "Cash on delivery"),
+    "period": ("the dates asked about", "December 01 – December 15, 2026"),
+    "price": ("the price, without the currency symbol", "1499.00"),
+    "product": ("the product's name", "Harmony White"),
+    "products": ("the product names", "Harmony White and Coral Grey"),
+    "qualifier": ("a word describing what was asked for", "Outdoor"),
+    "qualifier_lower": ("the same word in small letters", "outdoor"),
+    "quantity": ("how many", "20"),
+    "question": ("the question the chat is waiting on", "How many would you like"),
+    "reply": ("the chat's answer about the product", ""),
+    "resolved_note": ("a note about products already sorted out, or nothing. Keep it at the end", ""),
+    "sale_price": ("the sale price, without the currency symbol", "1199.00"),
+    "search": ("what was searched for", "Search: marble"),
+    "site": ("the website's name", "silfratiles.com"),
+    "store_name": ("your store's name", ""),
+    "suggestion": ("the closest match", "White Marble"),
+    "term": ("a product type", "Mosaic"),
+    "total": ("the order total, without the currency symbol", "23980.00"),
+    "types": ("the possible matches", "White Marble or White Onyx"),
+    "url": ("the support page link", ""),
+    "variant": ("the chosen option", "Matte / 600x600"),
+    "word": ("the word the shopper used", "white"),
+}
+
+# Where a placeholder means something different in one message.
+_GUIDE_FOR_MESSAGE = {
+    ("cart.added_channel", "items"): ("the products added, with quantities", "Harmony White ×20, Coral Grey ×15"),
+    ("cart.full_channel", "items"): ("the products that couldn't be added", "Coral Grey ×15"),
+    ("reorder.ready_link", "items"): ("the order's products, one per line", ""),
+    ("reorder.no_link", "items"): ("the order's products, one per line", ""),
+    ("search.results_for", "qualifier"): ("\" in total\" when the results come from two searches together, otherwise nothing. Put it straight after \"products\"", ""),
+    ("options.how_many_variant", "variant"): ("the chosen option in brackets with a space in front, or nothing. Put it straight after {product}", " (Matte)"),
+    ("cart.confirm_add", "variant"): ("the chosen option in brackets with a space in front, or nothing. Put it straight after {product}", " (Matte)"),
+    ("flow.recap_asked", "question"): ("what the chat asked", "how many of Harmony White you'd like"),
+    ("docs.menu_paged", "total"): ("the number of topics on the page", "14"),
+    ("docs.menu_more", "total"): ("the number of topics on the page", "14"),
+}
+
+# The placeholders a message can't work without: a link, the content itself,
+# what the shopper is asked to confirm or act on, or their only reference to
+# an order or account. Every other placeholder is recommended, not required.
+REQUIRED = {
+    # Links
+    "reorder.ready_link": ("checkout_url",),
+    "signin.login_page": ("login_url",),
+    "account.cant_change_links": ("address_url", "account_url"),
+    "docs.read_more": ("link",),
+    "support.whatsapp_link": ("link",),
+    "support.more_details_channel": ("url",),
+    # The content itself
+    "cart.add_question": ("reply", "product"),
+    "flow.exit_hint": ("question",),
+    "flow.recap_asked": ("question",),
+    # What the shopper is asked to confirm
+    "cart.confirm_add": ("product", "variant", "quantity"),
+    "options.add_this": ("product",),
+    "flow.recap_add": ("item", "quantity"),
+    "search.add_filter_prompt": ("current_filters", "new_filters"),
+    "account.use_address": ("address",),
+    # The shopper's only reference
+    "order.placed": ("order_number",),
+    "order.placed_detail": ("order_number",),
+    "reorder.created": ("new_order_number",),
+    "signin.signed_in_channel": ("email",),
+    # Which items need the shopper to do something
+    "cart.full_channel": ("items",),
+    "reorder.out_of_stock": ("items",),
+    "reorder.no_link": ("items",),
+    "reorder.add_failed": ("items",),
+    "reorder.some_failed": ("items",),
+    "reorder.some_skipped": ("items",),
+    "bulk.not_specific": ("items",),
+    "bulk.no_longer_available": ("items",),
+    "bulk.how_many": ("product",),
+    "bulk.how_many_for": ("product", "customer"),
+    "bulk.enter_quantity": ("product",),
+    "bulk.option_not_found": ("product", "line"),
+    "bulk.not_together": ("product", "line"),
+    "bulk.combination_unavailable": ("product", "line"),
+    # The options picker doesn't show on WhatsApp and Instagram.
+    "bulk.need_option": ("product", "missing_options", "line"),
+    "bulk.option_not_found_pick": ("product", "line"),
+    "bulk.select_missing": ("product", "line"),
+}
+
+
+def required_for(key: str) -> list:
+    return list(REQUIRED.get(key, ()))
+
+
+def guide_for(key: str) -> list:
+    """[{"name", "meaning", "example", "required"}] for message key's placeholders."""
+    msg = _MESSAGES.get(key)
+    if msg is None:
+        return []
+    out = []
+    for name in msg.placeholders:
+        meaning, example = _GUIDE_FOR_MESSAGE.get((key, name)) or PLACEHOLDER_GUIDE.get(name, ("filled in automatically", ""))
+        out.append({"name": name, "meaning": meaning, "example": example.strip(),
+                    "required": name in REQUIRED.get(key, ())})
+    return out
+
+
+GUIDE_HEADING = "Filled in automatically. Keep these in your text:"
+
+
+def guide_text(key: str) -> str:
+    """The guidance as plain text (the reply text file's Guidelines column)."""
+    lines = [f"{{{g['name']}}}{' (required)' if g['required'] else ''}: {g['meaning']}" + (f", e.g. {g['example']}" if g["example"] else "")
+             for g in guide_for(key)]
+    return "\n".join([GUIDE_HEADING] + lines) if lines else ""
+
+
+def _names(names: list) -> str:
+    """"{a}", "{a} and {b}", "{a}, {b} and {c}"."""
+    shown = ["{" + p + "}" for p in names]
+    return shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " and " + shown[-1]
+
+
+def _filled_in(key: str, names: list) -> str:
+    if len(names) > 1:
+        return "They're filled in automatically."
+    meaning = next(g["meaning"] for g in guide_for(key) if g["name"] == names[0])
+    return f"It's filled in with {meaning.split('. ')[0]}."
+
+
+def _missing_error(key: str, missing: list) -> str:
+    return f"Keep {_names(missing)} in the message. {_filled_in(key, missing)}"
+
+
+def _extra_error(extra: list) -> str:
+    return ", ".join("{" + p + "}" for p in extra) + " can't be used in this message."
 
 
 def catalog(features: Optional[dict]) -> list:
@@ -238,6 +427,8 @@ def catalog(features: Optional[dict]) -> list:
         "text": edited.get(m.key, m.default),
         "edited": m.key in edited,
         "placeholders": m.placeholders,
+        "required": required_for(m.key),
+        "guide": guide_for(m.key),
         "last_edit": edit_info(meta.get(m.key), features),
     } for m in _MESSAGES.values()]
 
@@ -279,19 +470,53 @@ def validate(edits) -> tuple:
         except TemplateError as e:
             errors[key] = str(e)
             continue
-        need = msg.placeholders
-        missing = [p for p in need if p not in have]
-        extra = [p for p in have if p not in need]
+        missing = [p for p in required_for(key) if p not in have]
+        extra = [p for p in have if p not in msg.placeholders]
         if missing or extra:
             bits = []
             if missing:
-                bits.append("Missing " + ", ".join("{" + p + "}" for p in missing) + ".")
+                bits.append(_missing_error(key, missing))
             if extra:
-                bits.append("Not available here: " + ", ".join("{" + p + "}" for p in extra) + ".")
+                bits.append(_extra_error(extra))
             errors[key] = " ".join(bits)
             continue
         changes[key] = text
     return changes, errors
+
+
+NOTICE_TEXT = "Check these messages. To save them as they are, save again."
+
+
+def dropped(edits, features: Optional[dict]) -> dict:
+    """{key: [names]}: the recommended placeholders each edit removes from the
+    message's current text. One removed by an earlier save isn't listed again."""
+    current = overrides_from(features)
+    out = {}
+    for key, text in validate(edits)[0].items():
+        if text is None:
+            continue
+        msg = _MESSAGES[key]
+        try:
+            had = placeholders_of(current.get(key, msg.default))
+        except TemplateError:
+            had = msg.placeholders
+        have = placeholders_of(text)
+        gone = [p for p in msg.placeholders if p in had and p not in have]
+        if gone:
+            out[key] = gone
+    return out
+
+
+def notices(edits, features: Optional[dict], confirmed=None) -> dict:
+    """{key: notice} for the admin to see before these edits are saved.
+
+    confirmed lists the keys whose notice they have already seen. None means a
+    page that doesn't show notices (an older plugin): it gets none.
+    """
+    if not isinstance(confirmed, list):
+        return {}
+    return {key: f"We recommend keeping {_names(gone)}. {_filled_in(key, gone)}"
+            for key, gone in dropped(edits, features).items() if key not in confirmed}
 
 
 def apply_to_tenant(tenant, edits, who: Optional[dict] = None) -> dict:

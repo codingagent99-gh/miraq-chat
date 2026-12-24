@@ -72,6 +72,18 @@ function placeholdersIn(text: string): { names: string[] } | { error: string } {
 
 const braces = (names: string[]) => names.map((n) => `{${n}}`).join(", ");
 
+/** "Keep {a} and {b}" — the same wording as the server's error. */
+function missingText(message: ReplyMessage, missing: string[]): string {
+  if (missing.length === 1) {
+    const meaning = message.guide.find((g) => g.name === missing[0])?.meaning.split(". ")[0];
+    return meaning
+      ? `Keep {${missing[0]}} in the message. It's filled in with ${meaning}.`
+      : `Keep {${missing[0]}} in the message.`;
+  }
+  const names = missing.map((n) => `{${n}}`);
+  return `Keep ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} in the message. They're filled in automatically.`;
+}
+
 /** What's wrong with an edited text, if anything (an empty box resets the message). */
 function problemWith(message: ReplyMessage, text: string, maxLength: number): string | undefined {
   const value = norm(text);
@@ -79,11 +91,11 @@ function problemWith(message: ReplyMessage, text: string, maxLength: number): st
   if (value.length > maxLength) return `Keep it under ${maxLength} characters.`;
   const found = placeholdersIn(value);
   if ("error" in found) return found.error;
-  const missing = message.placeholders.filter((p) => !found.names.includes(p));
+  const missing = message.required.filter((p) => !found.names.includes(p));
   const extra = found.names.filter((p) => !message.placeholders.includes(p));
   const bits: string[] = [];
-  if (missing.length) bits.push(`Missing ${braces(missing)}.`);
-  if (extra.length) bits.push(`Not available here: ${braces(extra)}.`);
+  if (missing.length) bits.push(missingText(message, missing));
+  if (extra.length) bits.push(`${braces(extra)} can't be used in this message.`);
   return bits.length ? bits.join(" ") : undefined;
 }
 
@@ -123,8 +135,12 @@ interface EditorProps {
   message: ReplyMessage;
   value: string;
   error: string | undefined;
+  /** Shown after a first Save: a recommended placeholder was removed. */
+  notice: string | undefined;
   whereLabel: string;
   maxLength: number;
+  /** The line above the placeholder guidance. */
+  guideHeading: string;
   busy: boolean;
   onChange: (key: string, text: string) => void;
 }
@@ -133,8 +149,10 @@ const MessageEditor = memo(function MessageEditor({
   message,
   value,
   error,
+  notice,
   whereLabel,
   maxLength,
+  guideHeading,
   busy,
   onChange,
 }: EditorProps) {
@@ -153,13 +171,19 @@ const MessageEditor = memo(function MessageEditor({
         rows={rowsFor(value)}
         maxLength={maxLength}
         error={error}
-        details={
-          message.placeholders.length
-            ? `Placeholders: ${braces(message.placeholders)}`
-            : undefined
-        }
         onInput={(event) => onChange(message.key, event.currentTarget.value)}
       />
+      {notice && !error && <s-text tone="caution">{notice}</s-text>}
+      {message.guide.length > 0 && (
+        <s-stack gap="small-100">
+          <s-text color="subdued">{guideHeading}</s-text>
+          {message.guide.map((g) => (
+            <s-text key={g.name} color="subdued">
+              {`{${g.name}}${g.required ? " (required)" : ""}: ${g.meaning}${g.example ? `, e.g. ${g.example}` : ""}`}
+            </s-text>
+          ))}
+        </s-stack>
+      )}
       {edited && (
         <s-stack direction="inline">
           <s-button
@@ -186,19 +210,23 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [serverErrors, setServerErrors] = useState<Record<string, string>>({});
+  const [notices, setNotices] = useState<Record<string, string>>({});
   const [search, setSearch] = useState("");
   const [group, setGroup] = useState(ALL_GROUPS);
+  const [noticeSaves, setNoticeSaves] = useState(0);
   const [busy, setBusy] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [reading, setReading] = useState(false);
   const [fileProblems, setFileProblems] = useState<RepliesCsvProblem[]>([]);
   const picker = useRef<HTMLInputElement>(null);
+  const noticeTop = useRef<HTMLDivElement>(null);
   useLoadingBar(state.kind === "loading");
 
   const show = (saved: Replies) => {
     setState({ kind: "ok", saved });
     setDrafts(draftsFrom(saved));
     setServerErrors({});
+    setNotices({});
     setFileProblems([]);
   };
 
@@ -227,6 +255,7 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
       const result = await checkRepliesCsv(await toBase64(file));
       setDrafts((d) => ({ ...d, ...result.texts }));
       setServerErrors((e) => ({ ...e, ...result.errors }));
+      setNotices((n) => Object.fromEntries(Object.entries(n).filter(([key]) => !(key in result.texts))));
       setFileProblems(result.problems);
       if (result.changed === 0 && result.problems.length === 0) {
         shopify.toast.show("The file has no changes.");
@@ -258,11 +287,13 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
   const onChange = useMemo(
     () => (key: string, text: string) => {
       setDrafts((d) => ({ ...d, [key]: text }));
-      setServerErrors((e) => {
+      const drop = (e: Record<string, string>) => {
         if (!(key in e)) return e;
         const { [key]: _gone, ...rest } = e;
         return rest;
-      });
+      };
+      setServerErrors(drop);
+      setNotices(drop);
     },
     [],
   );
@@ -291,6 +322,13 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
     }
     return out;
   }, [saved, changes]);
+
+  // The page is long: bring the notice into view when a Save brings one.
+  const noticeCount = Object.keys(notices).length;
+  useEffect(() => {
+    if (noticeCount > 0) noticeTop.current?.scrollIntoView({ block: "center" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [noticeSaves]);
 
   const page = (children: ReactNode, actions?: ReactNode) => (
     <AppPage heading="Reply text" shop={shop} secondaryActions={actions}>
@@ -323,9 +361,18 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
   const save = async () => {
     setBusy(true);
     try {
-      show(await saveReplies(changes));
+      // A notice still showing is for a text that hasn't changed since: saving
+      // again keeps it.
+      show(await saveReplies(changes, Object.keys(notices)));
       shopify.toast.show("Reply text saved");
     } catch (err) {
+      if (err instanceof ApiError && err.notices) {
+        const more = err.notices;
+        setNotices((n) => ({ ...n, ...more }));
+        setNoticeSaves((n) => n + 1);
+        shopify.toast.show("Not saved yet. Check the notice on the page.");
+        return;
+      }
       if (err instanceof ApiError && err.errors) setServerErrors(err.errors);
       shopify.toast.show(errorText(err), { isError: true });
     } finally {
@@ -390,9 +437,27 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
         onDiscard={() => {
           setDrafts(draftsFrom(saved));
           setServerErrors({});
+          setNotices({});
           setFileProblems([]);
         }}
       />
+
+      {noticeCount > 0 && (
+        <div ref={noticeTop}>
+          <s-banner tone="warning" heading="Not saved yet">
+            <s-paragraph>Check these messages. To save them as they are, save again.</s-paragraph>
+            <s-unordered-list>
+              {saved.messages
+                .filter((m) => m.key in notices)
+                .map((m) => (
+                  <s-list-item key={m.key}>
+                    {m.label}: {notices[m.key]}
+                  </s-list-item>
+                ))}
+            </s-unordered-list>
+          </s-banner>
+        </div>
+      )}
 
       {saved.last_edit && (
         <s-banner tone="info">
@@ -411,8 +476,8 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
         <s-stack gap="base">
           <s-paragraph>
             Change the wording of the messages the chat sends on your website, Instagram and
-            WhatsApp. Words in curly brackets, like {"{product}"}, are filled in by the chat and
-            need to stay in the message. Clear a box to go back to the default text. To edit them in a
+            WhatsApp. Words in curly brackets, like {"{product}"}, are filled in by the chat.
+            Keep them in the message. Clear a box to go back to the default text. To edit them in a
             spreadsheet, use Export and Import at the top: fill in the &ldquo;Your message&rdquo;
             column and leave a cell empty to keep that message as it is.
           </s-paragraph>
@@ -486,8 +551,10 @@ export default function BotRepliesSection({ shop }: { shop: string }) {
                     message={m}
                     value={drafts[m.key] ?? m.text}
                     error={problems[m.key] ?? serverErrors[m.key]}
+                    notice={notices[m.key]}
                     whereLabel={saved.where_labels[m.where]}
                     maxLength={saved.max_length}
+                    guideHeading={saved.guide_heading}
                     busy={busy}
                     onChange={onChange}
                   />

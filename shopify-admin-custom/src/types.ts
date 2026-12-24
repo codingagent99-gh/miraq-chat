@@ -248,6 +248,16 @@ export interface Handoff extends HandoffSettings {
 /** Where a message can show; "channels" is Instagram and WhatsApp. */
 export type ReplyWhere = "all" | "website" | "channels" | "whatsapp";
 
+/** A placeholder's guidance: what the chat fills it in with. */
+export interface ReplyGuide {
+  name: string;
+  meaning: string;
+  /** May be empty. */
+  example: string;
+  /** The message can't be saved without it; the others are recommended. */
+  required: boolean;
+}
+
 /** Who last changed a message, and when (in the store's time zone). */
 export interface ReplyEdit {
   /** The person's name; may be empty. */
@@ -268,8 +278,12 @@ export interface ReplyMessage {
   /** The store's wording: the default unless edited. */
   text: string;
   edited: boolean;
-  /** Names the chat fills in, written {name}; an edit keeps all of them. */
+  /** Names the chat fills in, written {name}; an edit can't use others. */
   placeholders: string[];
+  /** The placeholders an edit has to keep. */
+  required: string[];
+  /** What each placeholder is filled in with, for the guidance under the box. */
+  guide: ReplyGuide[];
   /** The last change to this message; null if none was recorded. */
   last_edit: ReplyEdit | null;
 }
@@ -282,6 +296,8 @@ export interface Replies {
   max_length: number;
   /** The store's latest reply text change; null if none was recorded. */
   last_edit: ReplyEdit | null;
+  /** The line above each message's placeholder guidance. */
+  guide_heading: string;
 }
 
 /** The messages as a CSV file to fill in (reply_csv.py). */

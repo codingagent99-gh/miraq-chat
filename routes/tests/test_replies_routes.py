@@ -77,11 +77,21 @@ def test_shopify_save_then_reset(shopify, tenant):
 
 def test_shopify_save_refuses_a_bad_text_and_saves_nothing(shopify, tenant):
     r = shopify.post("/shopify/admin/replies",
-                     json={"replies": {"cart.show": "Your cart:", "cart.added": "Added."}})
+                     json={"replies": {"cart.show": "Your cart:", "order.placed": "Placed."}})
     body = r.get_json()
     assert r.status_code == 400 and shopify.commits == []
-    assert "cart.added" in body["errors"] and "Missing {product}" in body["errors"]["cart.added"]
+    assert "Keep {order_number}" in body["errors"]["order.placed"]
     assert tenant.features == {"handoff": {"enabled": False}}
+
+
+def test_shopify_save_shows_a_notice_first_then_saves(shopify, tenant):
+    edits = {"greeting.welcome": "Hi!", "cart.show": "Your cart:"}
+    r = shopify.post("/shopify/admin/replies", json={"replies": edits, "confirmed": []})
+    assert r.status_code == 409 and shopify.commits == [] and "replies" not in tenant.features
+    assert r.get_json()["notices"] == {
+        "greeting.welcome": "We recommend keeping {store_name}. It's filled in with your store's name."}
+    r = shopify.post("/shopify/admin/replies", json={"replies": edits, "confirmed": ["greeting.welcome"]})
+    assert r.status_code == 200 and tenant.features["replies"] == edits
 
 
 def test_shopify_save_malformed(shopify):
@@ -143,6 +153,20 @@ def test_plugin_save_refuses_a_bad_text(plugin, tenant):
     assert "order.placed" in r.get_json()["errors"] and "replies" not in tenant.features
 
 
+def test_plugin_save_shows_a_notice_first_then_saves(plugin, tenant):
+    edits = {"greeting.welcome": "Hi!"}
+    r = plugin("POST", "replies-save", json.dumps({"replies": edits, "confirmed": []}).encode())
+    assert r.status_code == 409 and list(r.get_json()["notices"]) == ["greeting.welcome"]
+    assert "replies" not in tenant.features
+    body = json.dumps({"replies": edits, "confirmed": ["greeting.welcome"]}).encode()
+    assert plugin("POST", "replies-save", body).status_code == 200 and tenant.features["replies"] == edits
+
+
+def test_older_plugin_without_notices_can_still_save(plugin, tenant):
+    r = plugin("POST", "replies-save", json.dumps({"replies": {"greeting.welcome": "Hi!"}}).encode())
+    assert r.status_code == 200 and tenant.features["replies"] == {"greeting.welcome": "Hi!"}
+
+
 def test_plugin_needs_the_right_signature(plugin):
     # Signed for another purpose: refused.
     r = plugin("POST", "replies-list", json.dumps({"replies": {}}).encode())
@@ -185,11 +209,11 @@ def test_shopify_csv_check_refuses_a_wrong_file(shopify):
 def test_plugin_csv_download_and_check(plugin, tenant):
     r = plugin("GET", "replies-csv", path="replies-csv")
     assert r.status_code == 200
-    data = _csv_with(r.get_json()["content"], reply_texts.get_message("cart.added").label, "Added.")
+    data = _csv_with(r.get_json()["content"], reply_texts.get_message("order.placed").label, "Placed.")
     body = json.dumps({"content_b64": base64.b64encode(data).decode()}).encode()
     r = plugin("POST", "replies-csv-check", body, path="replies-csv-check")
     result = r.get_json()
-    assert r.status_code == 200 and "cart.added" in result["errors"] and len(result["problems"]) == 1
+    assert r.status_code == 200 and "order.placed" in result["errors"] and len(result["problems"]) == 1
     assert plugin.commits == [] and "replies" not in tenant.features
 
 

@@ -26,7 +26,7 @@ from typing import List, Optional, Tuple
 
 from app_config import get_currency_symbol
 from channels import cart as cart_mod
-from reply_texts import reply_text
+from reply_texts import get_message, reply_text
 
 SUPPORTED_CHANNELS = frozenset({"whatsapp", "instagram"})
 
@@ -412,7 +412,7 @@ def _top_sellers_text(payload: dict) -> str:
             blocks.append(f"**{g.get('name')}**\n" + "\n".join(f"- {n}" for n in names))
     if not blocks:
         return ""
-    head = f"**Best sellers by collection ({label})**" if label else "**Best sellers by collection**"
+    head = reply_text("channel.best_sellers_period", period=label) if label else reply_text("channel.best_sellers")
     return head + "\n\n" + "\n\n".join(blocks)
 
 
@@ -422,6 +422,16 @@ _CHANNEL_NAMES = {"whatsapp": "WhatsApp", "instagram": "Instagram"}
 def _short_channel_label(channel) -> str:
     name = _CHANNEL_NAMES.get(str(channel or "").lower())
     return f"Chat on {name}" if name else "Chat with us"
+
+
+def _without_checkout_link(line: str, url: str) -> str:
+    """A reorder message's line for a chat where the checkout link is a button."""
+    default = next(l for l in get_message("reorder.ready_link").default.split("\n") if "{checkout_url}" in l)
+    link = re.compile(r"\[([^\]]+)\]\(" + re.escape(url) + r"\)")
+    alone = not link.sub("", line).replace(url, "").strip()
+    if alone or line.strip() == default.replace("{checkout_url}", url).strip():
+        return reply_text("cart.checkout_channel")
+    return link.sub(r"\1", line).replace(url, "").rstrip()
 
 
 def build_turn(data: dict, max_products: int, store_url: str = "",
@@ -486,12 +496,13 @@ def build_turn(data: dict, max_products: int, store_url: str = "",
     # plugin's cart link): the checkout link becomes the
     # same "Review and pay at checkout" button as a cart checkout, and its line
     # becomes the cart's checkout sentence ("Tap below to review …") — removing
-    # only the link would leave "to review your order…" hanging.
+    # only the link would leave "to review your order…" hanging. A line the
+    # store worded itself can hold more, such as the items: only its link goes.
     reorder_url = str((data.get("metadata") or {}).get("checkout_url") or "").strip()
     if reorder_url:
         links.append(LinkButton(label="Review and pay at checkout", url=reorder_url,
                                 short_label="Checkout"))
-        bot_message = "\n".join(reply_text("cart.checkout_channel") if reorder_url in l else l
+        bot_message = "\n".join(_without_checkout_link(l, reorder_url) if reorder_url in l else l
                                 for l in bot_message.split("\n"))
 
     action_types = {(a or {}).get("type") for a in data.get("actions") or []}

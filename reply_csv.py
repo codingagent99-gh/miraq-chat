@@ -8,6 +8,7 @@ these columns:
     Message name      the message's name (reply_texts labels, unique)
     Default message   the default text from the code; for reference only
     Your message      the store's own text, pre-filled where the store edited it
+    Guidelines        what each placeholder is filled in with; for reference only
     Edited by         who last changed the message; for reference only
     Edited on         when, in the store's time zone; for reference only
 
@@ -23,6 +24,10 @@ in the page's boxes and anything to fix; the admin then saves as usual
     anything else             replaces the message (validate's rules)
     empty, but the default
     was edited                flagged: the text went in the wrong column
+    changed, but someone else
+    edited the message after
+    the file was exported     flagged, so an old file doesn't undo their edit
+                              (the row's "Edited on" isn't the current one)
 
 A file saved without UTF-8 (Excel's plain "CSV" turns emojis into "?") is
 refused as a whole, so "?" never replaces an emoji in a saved reply.
@@ -43,9 +48,9 @@ FILENAME = "miraq-reply-text.csv"
 XLSX_FILENAME = "miraq-reply-text.xlsx"
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 HEADERS = ("Message name", "Default message", "Your message")
-# For reference only: who last changed each message and when (store time
-# zone). Ignored when a file comes back.
-INFO_HEADERS = ("Edited by", "Edited on")
+# For reference only: what each placeholder is filled in with, and who last
+# changed each message and when (store time zone). Ignored when a file comes back.
+INFO_HEADERS = ("Guidelines", "Edited by", "Edited on")
 MAX_BYTES = 1024 * 1024
 MAX_ROWS = 2000
 
@@ -76,9 +81,9 @@ def _norm(text) -> str:
 
 
 def _info(m, meta: dict, features: Optional[dict]) -> list:
-    """[Edited by, Edited on] for message m."""
+    """[Guidelines, Edited by, Edited on] for message m."""
     info = reply_texts.edit_info(meta.get(m.key), features)
-    return [reply_texts.edited_by_label(info), info["on"] if info else ""]
+    return [reply_texts.guide_text(m.key), reply_texts.edited_by_label(info), info["on"] if info else ""]
 
 
 # ── Download ─────────────────────────────────────────────────────────────────
@@ -120,7 +125,7 @@ def build_xlsx(features: Optional[dict]) -> bytes:
             cell.alignment = wrap
     for cell in ws[1]:
         cell.font = Font(bold=True)
-    for letter, width in (("A", 36), ("B", 60), ("C", 60), ("D", 22), ("E", 26)):
+    for letter, width in (("A", 36), ("B", 60), ("C", 60), ("D", 60), ("E", 22), ("F", 26)):
         ws.column_dimensions[letter].width = width
     ws.freeze_panes = "A2"
     out = io.BytesIO()
@@ -195,8 +200,22 @@ def _cp1252_lossy(text: str) -> str:
     return text.encode("cp1252", errors="replace").decode("cp1252")
 
 
-def check_upload(data: bytes, features: Optional[dict]) -> dict:
-    """Read an uploaded file (.csv, or .xlsx). Saves nothing.
+def _edited_since(sheet_on: Optional[str], info: Optional[dict], editor_name: str) -> str:
+    """What to tell the admin when someone else changed this message after the
+    file was exported, else "". sheet_on is the row's "Edited on" cell, None in
+    a file without that column (nothing to compare)."""
+    if sheet_on is None or info is None or sheet_on == info["on"]:
+        return ""
+    if info["by"] and info["by"].lower() == " ".join(editor_name.split()).lower():
+        return ""
+    who = reply_texts.edited_by_label(info)
+    return (f"Changed{f' by {who}' if who else ''} on {info['on']}, after this file was exported. "
+            "Export the file again.")
+
+
+def check_upload(data: bytes, features: Optional[dict], editor_name: str = "") -> dict:
+    """Read an uploaded file (.csv, or .xlsx). Saves nothing. editor_name is
+    the person uploading it: their own later edits don't make the file old.
 
     Returns {
         "texts":    {key: text}   the boxes to fill (only messages that change),
@@ -222,11 +241,13 @@ def check_upload(data: bytes, features: Optional[dict]) -> dict:
         return names.index(title.lower()) if title.lower() in names else None
 
     col_name, col_default, col_mine = (column(h) for h in HEADERS)
+    col_on = column(INFO_HEADERS[2])
     if col_name is None or col_mine is None:
         raise CsvError(_WRONG_FILE)
 
     by_name = {_norm(m.label).lower(): m for m in reply_texts.all_messages()}
     edited = reply_texts.overrides_from(features)
+    meta = reply_texts.meta_from(features)
     seen, row_of, texts, problems = {}, {}, {}, []
     lossy = False
 
@@ -265,6 +286,11 @@ def check_upload(data: bytes, features: Optional[dict]) -> dict:
                                             "Put your text in \u201cYour message\u201d."})
                 continue
         if not mine or mine == _norm(edited.get(m.key, m.default)):
+            continue
+        since = _edited_since(_norm(cell(r, col_on)) if col_on is not None else None,
+                              reply_texts.edit_info(meta.get(m.key), features), editor_name or "")
+        if since:
+            problems.append({"row": number, "name": m.label, "message": since})
             continue
         texts[m.key] = mine
         row_of[m.key] = number

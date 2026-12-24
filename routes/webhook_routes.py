@@ -78,13 +78,16 @@ POST /webhooks/woocommerce/<license_id>/replies
     {"replies": {key: text}} with only the messages that changed (empty or
     null puts one back to its default). If any text breaks the rules nothing
     is saved and the answer lists them, {"error", "errors": {key: message}}.
+    If a text drops a recommended placeholder nothing is saved either: a 409
+    with {"error", "notices": {key: notice}}, until those keys are sent in
+    "confirmed": [key]. A plugin that sends no "confirmed" gets no notices.
     The plugin keeps no copy. Signed with purposes "replies-list" and
     "replies-save".
 
 GET  /webhooks/woocommerce/<license_id>/replies-csv
 POST /webhooks/woocommerce/<license_id>/replies-csv-check
     The same tab's CSV download, {"filename", "content"}, and reading a
-    filled-in file, body {"content_b64"}. Reading saves nothing: it answers
+    filled-in file, body {"content_b64", "editor"}. Reading saves nothing: it answers
     with the texts to show and anything to fix (reply_csv.check_upload), or
     {"error"} with a 400 for a file that can't be used. Signed with purposes
     "replies-csv" and "replies-csv-check".
@@ -544,10 +547,14 @@ def woocommerce_replies_save(license_id):
     who = reply_texts.editor(payload.get("editor") if isinstance(payload.get("editor"), str) else "",
                              "wordpress")
     try:
-        errors = reply_texts.apply_to_tenant(tenant_row, edits, who)
+        errors = reply_texts.validate(edits)[1]
         if errors:
             return jsonify({"error": "Some messages couldn't be saved. Fix the ones marked and save again.",
                             "errors": errors}), 400
+        notices = reply_texts.notices(edits, tenant_row.features, payload.get("confirmed"))
+        if notices:
+            return jsonify({"error": reply_texts.NOTICE_TEXT, "notices": notices}), 409
+        reply_texts.apply_to_tenant(tenant_row, edits, who)
         db.session.commit()
     except Exception as e:
         db.session.rollback()
@@ -586,7 +593,8 @@ def woocommerce_replies_csv_check(license_id):
     except (binascii.Error, ValueError):
         return jsonify({"error": "malformed payload"}), 400
     try:
-        result = reply_csv.check_upload(data, tenant_row.features)
+        editor = payload.get("editor")
+        result = reply_csv.check_upload(data, tenant_row.features, editor if isinstance(editor, str) else "")
     except reply_csv.CsvError as e:
         logger.info(f"RepliesCsvCheck: refused | tenant={license_id} | {e}")
         return jsonify({"error": str(e)}), 400

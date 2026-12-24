@@ -1165,7 +1165,10 @@ def admin_replies_save():
     """Body: {"replies": {key: text}}, only the messages that changed. An
     empty text (or null) puts a message back to its default. If any text breaks
     the rules (reply_texts.validate), nothing is saved and the answer lists
-    them: {"error": "...", "errors": {key: message}}."""
+    them: {"error": "...", "errors": {key: message}}. If a text drops a
+    recommended placeholder, nothing is saved either, once: a 409 with
+    {"error", "notices": {key: notice}}. Saving again with those keys in
+    "confirmed" goes through."""
     import reply_texts
     shop, app, token = _session()
     if shop is None:
@@ -1179,10 +1182,14 @@ def admin_replies_save():
         return jsonify({"error": "malformed payload"}), 400
     who = reply_texts.editor(staff_name(shop, app, token), "shopify")
     try:
-        errors = reply_texts.apply_to_tenant(tenant, edits, who)
+        errors = reply_texts.validate(edits)[1]
         if errors:
             return jsonify({"error": "Some messages couldn't be saved. Fix the ones marked and save again.",
                             "errors": errors}), 400
+        notices = reply_texts.notices(edits, tenant.features, body.get("confirmed"))
+        if notices:
+            return jsonify({"error": reply_texts.NOTICE_TEXT, "notices": notices}), 409
+        reply_texts.apply_to_tenant(tenant, edits, who)
         _commit_tenant()
     except Exception as e:
         db.session.rollback()
@@ -1230,7 +1237,7 @@ def admin_replies_csv_check():
     except (binascii.Error, ValueError):
         return jsonify({"error": "malformed payload"}), 400
     try:
-        result = reply_csv.check_upload(data, tenant.features)
+        result = reply_csv.check_upload(data, tenant.features, staff_name(shop, app, token))
     except reply_csv.CsvError as e:
         logger.info(f"shopify admin: replies csv refused | shop={shop} | {e}")
         return jsonify({"error": str(e)}), 400
