@@ -14,23 +14,12 @@ customer messaged, never by anything the caller asserts about a tenant.
     whatsapp              value.metadata.phone_number_id from the webhook
     instagram             entry[].id — the IG professional account messaged
 
-Instagram rows also keep the access token MiraQ received when the merchant
-connected (encrypted with tenant_crypto, as shopify_apps.client_secret_encrypted
-is). login_type says which kind:
-    "facebook"   (or NULL, rows from before Instagram Login) a Page token from
-                 Facebook Login; doesn't expire; send via graph.facebook.com.
-    "instagram"  an Instagram user token from Instagram Login; expires
-                 (token_expires_at, 60 days) and is refreshed daily by
-                 refresh_scheduler.py; send via graph.instagram.com; no Page. The webhook service fetches it per
-account (GET /channel-connections/token) to send replies, so each store
-replies from its own account. token_status turns "invalid" when Meta rejects
-the token; the admin then asks the merchant to reconnect.
-
-WhatsApp rows connected by the merchant through Embedded Signup
-(routes/whatsapp_connect.py) have login_type "embedded_signup", the business
-token (doesn't expire), business_account_id (the WhatsApp Business account,
-WABA) and phone_display. Rows linked by hand (POST /channel-connections) have
-none of these; the webhook service keeps its own token for those.
+No Meta token is kept here. The Instagram and WhatsApp webhook services own the
+login and the tokens (channel_service.py); they create these rows with
+POST /channel-connections once a merchant has connected, and report a token
+that stopped working with POST /channel-connections/token-invalid.
+token_status then turns "invalid" and the admin asks the merchant to
+reconnect.
 
 `settings` holds the merchant's per-channel switches (DEFAULT_SETTINGS);
 /chat/channel honours them before running a turn.
@@ -44,7 +33,6 @@ import uuid
 from datetime import datetime, timezone
 
 import sqlalchemy as sa
-from cryptography.fernet import InvalidToken
 from sqlalchemy.dialects.postgresql import UUID
 
 from models.db_models import db
@@ -85,21 +73,12 @@ class ChannelConnection(db.Model):
     # "@wgctiles". Never used for lookup.
     display_name = db.Column(db.String(255), nullable=True)
 
-    # Instagram: the Facebook Page linked to the account (Facebook Login only),
-    # who connected it, and the token (ciphertext — use the access_token
-    # property). login_type / token_expires_at: see the module docstring.
-    page_id                = db.Column(db.String(64),  nullable=True)
-    page_name              = db.Column(db.String(255), nullable=True)
-    connected_by           = db.Column(db.String(255), nullable=True)
-    access_token_encrypted = db.Column(db.Text,        nullable=True)
-    token_status           = db.Column(db.String(20),  nullable=True)   # "ok" | "invalid"
-    token_updated_at       = db.Column(db.DateTime(timezone=True), nullable=True)
-    login_type             = db.Column(db.String(20),  nullable=True)   # "facebook" | "instagram" | "embedded_signup"
-    token_expires_at       = db.Column(db.DateTime(timezone=True), nullable=True)
-    # WhatsApp (Embedded Signup): the WABA the number belongs to, and the
-    # number as WhatsApp shows it ("+91 98765 43210").
-    business_account_id    = db.Column(db.String(64),  nullable=True)
-    phone_display          = db.Column(db.String(64),  nullable=True)
+    # Who connected it, shown in the admin ("Connected by ...").
+    connected_by = db.Column(db.String(255), nullable=True)
+    # "invalid" once the webhook service reported the account's token.
+    token_status = db.Column(db.String(20), nullable=True)
+    # WhatsApp: the number as WhatsApp shows it ("+91 98765 43210").
+    phone_display = db.Column(db.String(64), nullable=True)
 
     settings = db.Column(db.JSON, nullable=True)
 
@@ -110,53 +89,10 @@ class ChannelConnection(db.Model):
     def is_active(self) -> bool:
         return self.status == "active"
 
-    # ── Token ──
-
-    @property
-    def is_instagram_login(self) -> bool:
-        """Connected with Instagram Login (an expiring Instagram user token, no Page)."""
-        return self.login_type == "instagram"
-
-    @property
-    def token_expired(self) -> bool:
-        expires = self.token_expires_at
-        if expires is None:
-            return False
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=timezone.utc)
-        return expires <= _now()
-
-    @property
-    def access_token(self):
-        """The decrypted token, or None (none saved, or it can't be decrypted)."""
-        if not self.access_token_encrypted:
-            return None
-        from tenant_crypto import decrypt_secret
-        try:
-            return decrypt_secret(self.access_token_encrypted)
-        except (InvalidToken, ValueError, TypeError):
-            return None
-
-    def set_access_token(self, token: str) -> None:
-        from tenant_crypto import encrypt_secret
-        self.access_token_encrypted = encrypt_secret(token) if token else None
-        self.token_status = "ok" if token else None
-        self.token_updated_at = _now()
-
-    @property
-    def is_embedded_signup(self) -> bool:
-        """A WhatsApp number the merchant connected through Embedded Signup."""
-        return self.channel == "whatsapp" and self.login_type == "embedded_signup"
-
     @property
     def needs_reconnect(self) -> bool:
-        """Can't reply: no token saved, Meta rejected it, or it expired.
-        Instagram rows, and WhatsApp rows from Embedded Signup (hand-linked
-        WhatsApp numbers use the webhook service's own token)."""
-        if self.channel == "instagram" or self.is_embedded_signup:
-            return (not self.access_token_encrypted or self.token_status == "invalid"
-                    or self.token_expired)
-        return False
+        """Can't reply: the webhook service reported this account's token invalid."""
+        return self.token_status == "invalid"
 
     # ── Settings ──
 
@@ -173,18 +109,13 @@ class ChannelConnection(db.Model):
         self.settings = merged   # a new dict, so SQLAlchemy sees the change
 
     def to_dict(self) -> dict:
-        # Never includes the token.
         return {
             "channel": self.channel,
             "external_account_id": self.external_account_id,
             "status": self.status,
             "display_name": self.display_name,
-            "page_id": self.page_id,
-            "page_name": self.page_name,
-            "login_type": self.login_type or ("facebook" if self.channel == "instagram" else None),
-            "business_account_id": self.business_account_id,
+            "connected_by": self.connected_by,
             "phone_display": self.phone_display,
-            "has_token": bool(self.access_token_encrypted),
             "token_status": self.token_status,
             "settings": self.get_settings(),
             "created_at": self.created_at.isoformat() if self.created_at else None,
@@ -197,16 +128,9 @@ class ChannelConnection(db.Model):
 
 # Columns this model gained after the table first shipped (Nov 2026).
 _ADDED_COLUMNS = (
-    ("page_id", "VARCHAR(64)"),
-    ("page_name", "VARCHAR(255)"),
     ("connected_by", "VARCHAR(255)"),
-    ("access_token_encrypted", "TEXT"),
     ("token_status", "VARCHAR(20)"),
-    ("token_updated_at", "TIMESTAMP WITH TIME ZONE"),
     ("settings", "JSON"),
-    ("login_type", "VARCHAR(20)"),                          # Dec 2026: Instagram Login
-    ("token_expires_at", "TIMESTAMP WITH TIME ZONE"),
-    ("business_account_id", "VARCHAR(64)"),                 # Dec 2026: WhatsApp Embedded Signup
     ("phone_display", "VARCHAR(64)"),
 )
 

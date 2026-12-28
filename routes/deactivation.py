@@ -21,8 +21,8 @@ leave:
      rotated if it leaks (the db_name is derived from it).
 
 Lifecycle after this call:
-  Instagram disconnected        ← Page unsubscribed first, so Meta stops
-                                  sending its DMs (best effort)
+  Instagram, WhatsApp           ← the webhook services unsubscribe the accounts
+  disconnected                    and delete their tokens (best effort)
   tenants.status = "archived"   ← row is kept for audit; db_name preserved
   loader evicted from TenantRegistry
   engine disposed from DBEngineRegistry
@@ -48,25 +48,16 @@ logger = get_logger("miraq_chat")
 deactivation_bp = Blueprint("deactivation", __name__)
 
 def _disconnect_instagram(tenant) -> None:
-    """Best effort, before teardown: unsubscribe the store's Instagram account
-    and WhatsApp number and remove the connections, as Shopify's shop redact
-    does. Never blocks teardown."""
-    try:
-        from routes.instagram_connect import disconnect_store
-        removed = disconnect_store(tenant)
-        if removed:
-            logger.info(f"deactivate-tenant: instagram disconnected | tenant_id={tenant.tenant_id} removed={removed}")
-    except Exception as e:
-        db.session.rollback()
-        logger.error(f"deactivate-tenant: instagram disconnect failed | tenant_id={tenant.tenant_id} | {e}")
-    try:
-        from routes.whatsapp_connect import disconnect_store as disconnect_whatsapp
-        removed = disconnect_whatsapp(tenant)
-        if removed:
-            logger.info(f"deactivate-tenant: whatsapp disconnected | tenant_id={tenant.tenant_id} removed={removed}")
-    except Exception as e:
-        db.session.rollback()
-        logger.error(f"deactivate-tenant: whatsapp disconnect failed | tenant_id={tenant.tenant_id} | {e}")
+    """Best effort, before teardown: the webhook services unsubscribe the
+    store's Instagram account and WhatsApp number and delete their tokens, and
+    our rows are removed either way. Never blocks teardown."""
+    from channel_service import disconnect_store
+    for channel in ("instagram", "whatsapp"):
+        try:
+            disconnect_store(tenant, channel, uninstall=True)
+        except Exception as e:
+            db.session.rollback()
+            logger.error(f"deactivate-tenant: {channel} disconnect failed | tenant_id={tenant.tenant_id} | {e}")
 
 
 def _verify_store(tenant) -> bool:

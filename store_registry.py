@@ -79,10 +79,9 @@ _EXEMPT_PATHS = {
     # its tenant from the WhatsApp/Instagram account the customer messaged
     # (channel_connections) and binds it with bind_tenant_db, the same way the
     # Shopify webhooks above do. All authenticate with X-MiraQ-Channel-Key.
-    # The two token routes are listed separately because this set is matched
-    # by exact path: "/channel-connections" alone does not cover them.
-    "/chat/channel", "/channel-connections",
-    "/channel-connections/token", "/channel-connections/token-invalid",
+    # token-invalid is listed separately because this set is matched by exact
+    # path: "/channel-connections" alone does not cover it.
+    "/chat/channel", "/channel-connections", "/channel-connections/token-invalid",
 }
 
 
@@ -107,19 +106,13 @@ _OPTIONAL_TENANT_PATHS = {"/health", "/status"}
 # /dev/shopify/ (routes/dev_shopify.py) creates Shopify tenants for local dev,
 # so like the install routes it runs before the tenant exists. It 404s unless
 # DEV_PROVISIONING_ENABLED is set.
-# /instagram/ (routes/instagram_connect.py) is the merchant's Instagram
-# connect flow. Opened in the owner's browser from the app page, so there is
-# no licence header; each route authenticates with a signed owner token or
-# Facebook Login state carrying the shop (merchant_session.py) and touches
-# only control-plane rows (tenants, channel_connections). /whatsapp/
-# (routes/whatsapp_connect.py) is the same for WhatsApp.
 # /shopify/app/ and /shopify/custom-assets/ are the custom apps' admin page
 # (routes/shopify_admin.py, TWO BUILDS OF THE PAGE): its inner pages
 # (/shopify/app/channels…) and its assets. Static, like "/shopify/app" and
 # /shopify/app-assets/ for the public page.
 _EXEMPT_PREFIXES = ("/static/", "/admin/translation/", "/admin/shopify-apps",
                     "/shopify/install/", "/shopify/auth/callback/",
-                    "/dev/shopify/", "/instagram/", "/whatsapp/",
+                    "/dev/shopify/",
                     "/shopify/app-assets/", "/shopify/admin/",
                     "/shopify/app/", "/shopify/custom-assets/",
                     "/channel-admin/file/")

@@ -215,7 +215,6 @@ export default function App() {
               "Instagram settings saved",
             );
           }}
-          onStatus={showStatus}
           onRefresh={refresh}
         />
       );

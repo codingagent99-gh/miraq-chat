@@ -81,8 +81,6 @@ from routes.provisioning import (
     _start_background_build,
 )
 from tenant_db_provisioner import ensure_tenant_database, TenantDBProvisionError
-import merchant_session
-from routes.instagram_connect import instagram_section_html, is_offered as instagram_offered
 from shopify_apps import (
 
     app_for_install,
@@ -305,12 +303,12 @@ def _install_is_healthy(shop: str, app) -> bool:
 def _app_page_redirect(shop: str):
     """
     The app page. Embedded app: inside the Shopify admin. Custom app:
-    /installed, carrying a signed owner token (merchant_session.py).
+    /installed.
     """
     app = app_for_shop(shop)
     if is_embedded(app):
         return redirect(admin_app_url(shop, app), code=302)
-    query = urllib.parse.urlencode({"shop": shop, "t": merchant_session.issue(shop)})
+    query = urllib.parse.urlencode({"shop": shop})
     return redirect(_app_url(f"installed?{query}"), code=302)
 
 
@@ -612,11 +610,8 @@ def installed():
     """
     The app page: where a merchant lands after installing, and every time
     they open the app from Shopify admin (via /shopify/install). This app is
-    not embedded, so this backend-rendered page is its only admin UI.
-
-    Store-specific controls (Instagram) appear only with a valid owner token
-    `t` (merchant_session.py). Without one, e.g. a bookmarked or shared link,
-    the page shows the general setup steps only.
+    not embedded, so this backend-rendered page is its only admin UI. It shows
+    the general setup steps only.
     """
     shop = (request.args.get("shop") or "").strip().lower()
     if _valid_shop(shop):
@@ -626,7 +621,6 @@ def installed():
         app = app_for_shop(shop)
         if is_embedded(app):
             return redirect(admin_app_url(shop, app), code=302)
-    is_owner = _valid_shop(shop) and merchant_session.verify(request.args.get("t") or "", shop)
     tenant = Tenant.query.filter_by(shopify_domain=shop).first() if _valid_shop(shop) else None
     catalog_note = (
         "<p>MiraQ is running on your store.</p>"
@@ -634,15 +628,6 @@ def installed():
         "<p>Your catalog is being indexed now. This usually takes a few minutes for "
         "a small store, longer for a large one.</p>"
     )
-    if is_owner:
-        instagram_html = instagram_section_html(shop)
-    elif _valid_shop(shop) and instagram_offered(shop):
-        instagram_html = (
-            "<h2>Instagram</h2><p>To connect Instagram, open <strong>MiraQ</strong> "
-            "from your Shopify admin (<strong>Apps</strong>).</p>"
-        )
-    else:
-        instagram_html = ""
     # App Store 5.1.3: detailed embed setup, ideally a deep link. This one
     # opens the live theme's editor with the MiraQ app embed ALREADY switched
     # on (context=apps&activateAppId=<client_id>/<embed block handle>); the
@@ -681,5 +666,4 @@ def installed():
         + button +
         "<p>To turn it off later: theme editor → <strong>App embeds</strong> → "
         "switch off <strong>MiraQ Shopper Agent</strong> → Save.</p>"
-        + instagram_html
     ), 200

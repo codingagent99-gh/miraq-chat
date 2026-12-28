@@ -167,9 +167,9 @@ def _instagram_chat_url(connection) -> str:
 
 def _start_page_store_name(tenant, channel: str) -> str:
     """
-    The store's name as a shopper knows it. Instagram: the Facebook Page name
-    saved at connect, else the @handle they're chatting with, else the
-    store's label (myshopify name or site domain). Other channels: the label.
+    The store's name as a shopper knows it. Instagram: the @handle
+    they're chatting with, else the store's label (myshopify name or site
+    domain). Other channels: the label.
     """
     if channel == "instagram":
         try:
@@ -178,9 +178,6 @@ def _start_page_store_name(tenant, channel: str) -> str:
             logger.error(f"channel_link: store name lookup failed | tenant={tenant.tenant_id} | {e}")
             connection = None
         if connection is not None:
-            page_name = str(connection.page_name or "").strip()
-            if page_name:
-                return page_name
             # display_name is "@username", or the bare numeric account id when
             # Meta gave no username; only the handle means anything to a shopper.
             handle = str(connection.display_name or "").strip()
@@ -270,7 +267,7 @@ def _send_signed_in_message(connection, link, channel_user_id: str, options=SIGN
                 "message": {"text": text, "quick_replies": list(options)},
             },
             headers={"X-MiraQ-Channel-Key": CHANNEL_API_KEY},
-            # The webhook service looks up the Page token (up to ~15 s) before
+            # The webhook service looks up the account's token (up to ~15 s) before
             # sending; a shorter wait could report a sent message as failed.
             timeout=20,
         )

@@ -34,11 +34,12 @@ GET  /webhooks/woocommerce/<license_id>/instagram
 POST /webhooks/woocommerce/<license_id>/instagram-start
 POST /webhooks/woocommerce/<license_id>/instagram-settings
 POST /webhooks/woocommerce/<license_id>/instagram-disconnect
-    The plugin's Instagram tab (routes/instagram_connect.py, WORDPRESS
-    STORES): the store's connection status; a link that starts the Instagram
-    Login connect flow in a new tab, {"connect_url"}; the switches, body any of
-    {"ai_replies", "text_only"} as booleans; and disconnecting (the account is
-    unsubscribed first). Each answers with the status. Signed with purposes
+    The plugin's Instagram tab (routes/instagram_connect.py): the store's
+    connection status; a link from the webhook service that starts the
+    Instagram login in a new tab, {"connect_url"}; the switches, body any of
+    {"ai_replies", "text_only"} as booleans; and disconnecting (through the
+    webhook service). Each answers with the status; 502 {"error"} when the
+    service didn't answer. Signed with purposes
     "instagram-status", "instagram-start", "instagram-settings" and
     "instagram-disconnect".
 
@@ -47,10 +48,10 @@ POST /webhooks/woocommerce/<license_id>/whatsapp-start
 POST /webhooks/woocommerce/<license_id>/whatsapp-settings
 POST /webhooks/woocommerce/<license_id>/whatsapp-disconnect
     The plugin's WhatsApp tab (routes/whatsapp_connect.py): the store's
-    connected number; a link to the Embedded Signup pop-up, {"connect_url"};
-    the switch, body {"text_only": bool} (plugin 1.0.21+); and disconnecting
-    (the WABA is unsubscribed first). Each answers with the status. Signed
-    with purposes "whatsapp-status", "whatsapp-start", "whatsapp-settings"
+    connected number; a link from the webhook service to the signup pop-up,
+    {"connect_url"}; the switch, body {"text_only": bool} (plugin 1.0.21+); and
+    disconnecting (through the webhook service). Each answers with the status;
+    502 {"error"} when the service didn't answer. Signed with purposes "whatsapp-status", "whatsapp-start", "whatsapp-settings"
     and "whatsapp-disconnect".
 
 POST /webhooks/woocommerce/<license_id>/channel-sign-in
@@ -351,7 +352,7 @@ def woocommerce_instagram_status(license_id):
     if err:
         return err
     from routes import instagram_connect
-    return jsonify(instagram_connect.wp_status(tenant_row)), 200
+    return jsonify(instagram_connect.status(tenant_row)), 200
 
 
 @webhook_bp.route("/webhooks/woocommerce/<license_id>/instagram-start", methods=["POST"])
@@ -360,10 +361,12 @@ def woocommerce_instagram_start(license_id):
     if err:
         return err
     from routes import instagram_connect
-    if not instagram_connect.wp_status(tenant_row).get("available"):
+    if not instagram_connect.is_offered(tenant_row):
         return jsonify({"error": _IG_UNAVAILABLE}), 404
-    logger.info(f"InstagramStart: connect link issued | tenant={license_id}")
-    return jsonify({"connect_url": instagram_connect.wp_connect_url(tenant_row)}), 200
+    url = instagram_connect.start(tenant_row)
+    if not url:
+        return jsonify({"error": "Instagram can't be connected right now. Please try again later."}), 502
+    return jsonify({"connect_url": url}), 200
 
 
 @webhook_bp.route("/webhooks/woocommerce/<license_id>/instagram-settings", methods=["POST"])
@@ -377,7 +380,7 @@ def woocommerce_instagram_settings(license_id):
     from routes import instagram_connect
     if not instagram_connect.update_settings(tenant_row, payload):
         return jsonify({"error": "Instagram isn't connected."}), 404
-    status = instagram_connect.wp_status(tenant_row)
+    status = instagram_connect.status(tenant_row)
     logger.info(f"InstagramSettings: saved | tenant={license_id} settings={status.get('settings')}")
     return jsonify(status), 200
 
@@ -388,9 +391,10 @@ def woocommerce_instagram_disconnect(license_id):
     if err:
         return err
     from routes import instagram_connect
-    removed = instagram_connect.disconnect_store(tenant_row)  # unsubscribes the Page first
-    logger.info(f"InstagramDisconnect: removed {removed} connection(s) | tenant={license_id}")
-    return jsonify(instagram_connect.wp_status(tenant_row)), 200
+    if not instagram_connect.disconnect(tenant_row):
+        return jsonify({"error": "Instagram couldn't be disconnected. Please try again."}), 502
+    logger.info(f"InstagramDisconnect: disconnected | tenant={license_id}")
+    return jsonify(instagram_connect.status(tenant_row)), 200
 
 
 _WA_UNAVAILABLE = "WhatsApp isn't available for your store yet. Contact MiraQ support to turn it on."
@@ -402,7 +406,7 @@ def woocommerce_whatsapp_status(license_id):
     if err:
         return err
     from routes import whatsapp_connect
-    return jsonify(whatsapp_connect.wp_status(tenant_row)), 200
+    return jsonify(whatsapp_connect.status(tenant_row)), 200
 
 
 @webhook_bp.route("/webhooks/woocommerce/<license_id>/whatsapp-start", methods=["POST"])
@@ -411,10 +415,12 @@ def woocommerce_whatsapp_start(license_id):
     if err:
         return err
     from routes import whatsapp_connect
-    if not whatsapp_connect.wp_status(tenant_row).get("available"):
+    if not whatsapp_connect.is_offered(tenant_row):
         return jsonify({"error": _WA_UNAVAILABLE}), 404
-    logger.info(f"WhatsAppStart: connect link issued | tenant={license_id}")
-    return jsonify({"connect_url": whatsapp_connect.wp_connect_url(tenant_row)}), 200
+    url = whatsapp_connect.start(tenant_row)
+    if not url:
+        return jsonify({"error": "WhatsApp can't be connected right now. Please try again later."}), 502
+    return jsonify({"connect_url": url}), 200
 
 
 @webhook_bp.route("/webhooks/woocommerce/<license_id>/whatsapp-settings", methods=["POST"])
@@ -428,7 +434,7 @@ def woocommerce_whatsapp_settings(license_id):
     from routes import whatsapp_connect
     if not whatsapp_connect.update_settings(tenant_row, payload):
         return jsonify({"error": "WhatsApp isn't connected."}), 404
-    status = whatsapp_connect.wp_status(tenant_row)
+    status = whatsapp_connect.status(tenant_row)
     logger.info(f"WhatsAppSettings: saved | tenant={license_id} settings={status.get('settings')}")
     return jsonify(status), 200
 
@@ -439,9 +445,10 @@ def woocommerce_whatsapp_disconnect(license_id):
     if err:
         return err
     from routes import whatsapp_connect
-    removed = whatsapp_connect.disconnect_store(tenant_row)  # unsubscribes the WABA first
-    logger.info(f"WhatsAppDisconnect: removed {removed} connection(s) | tenant={license_id}")
-    return jsonify(whatsapp_connect.wp_status(tenant_row)), 200
+    if not whatsapp_connect.disconnect(tenant_row):
+        return jsonify({"error": "WhatsApp couldn't be disconnected. Please try again."}), 502
+    logger.info(f"WhatsAppDisconnect: disconnected | tenant={license_id}")
+    return jsonify(whatsapp_connect.status(tenant_row)), 200
 
 
 @webhook_bp.route("/webhooks/woocommerce/<license_id>/channel-sign-in", methods=["POST"])

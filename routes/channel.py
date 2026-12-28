@@ -8,11 +8,9 @@ secret in X-MiraQ-Channel-Key (app_config.CHANNEL_API_KEY):
   POST   /chat/channel          run one chat turn, return Send-API messages
   GET    /channel-connections   list a store's connected accounts
   POST   /channel-connections   link a WhatsApp number / IG account to a store
+                                (one per store and channel)
   DELETE /channel-connections   unlink one
-  GET    /channel-connections/token          the token to reply with (Instagram, and
-                                             WhatsApp numbers connected through
-                                             Embedded Signup)
-  POST   /channel-connections/token-invalid  Meta rejected that token (error 190)
+  POST   /channel-connections/token-invalid  Meta rejected an account's token (error 190)
 
 CHANNEL SETTINGS
     The merchant's switches on the connection (ChannelConnection.settings)
@@ -609,9 +607,24 @@ def list_connections():
 @channel_bp.route("/channel-connections", methods=["POST"])
 def upsert_connection():
     """
-    Link an account to a store, or update its status / display_name.
+    Link an account to a store, or update it. Called by the webhook service
+    once a merchant has connected (or reconnected) an account.
+
+      license_id           the store
+      channel              "instagram" | "whatsapp"
+      external_account_id  Instagram account ID / WhatsApp phone number ID
+      display_name         optional: "@username" / the WhatsApp business name
+      phone_display        optional, WhatsApp: "+91 98765 43210"
+      connected_by         optional: who logged in, shown in the admin
+      status               optional: "active" (default) | "disabled"
+
     An account already linked to a DIFFERENT store is refused (409): moving it
     must be a deliberate DELETE then POST, never a silent reassignment.
+    A store that has uninstalled MiraQ is refused too (403).
+    One account per store and channel: linking a new one removes the store's
+    previous one. Only our row goes; unsubscribing the old account at Meta is
+    the webhook service's job.
+    An account marked as needing a reconnect is cleared.
     """
     if not _authorized():
         return _error(401, "UNAUTHORIZED", "Missing or invalid X-MiraQ-Channel-Key.")
@@ -631,6 +644,8 @@ def upsert_connection():
     tenant = _tenant_by_license(body.get("license_id"))
     if tenant is None:
         return _error(404, "UNKNOWN_TENANT", "No store with that license_id.")
+    if tenant.status == "archived":
+        return _error(403, "TENANT_INACTIVE", "This store has uninstalled MiraQ.")
 
     row = ChannelConnection.query.filter_by(channel=channel, external_account_id=account_id).first()
     if row is not None and row.tenant_id != tenant.tenant_id:
@@ -641,9 +656,25 @@ def upsert_connection():
     if created:
         row = ChannelConnection(tenant_id=tenant.tenant_id, channel=channel, external_account_id=account_id)
         db.session.add(row)
+    if status == "active":
+        # Only when linking: updating an account already in use removes nothing.
+        if created or not row.is_active:
+            for other in ChannelConnection.query.filter(
+                ChannelConnection.tenant_id == tenant.tenant_id,
+                ChannelConnection.channel == channel,
+                ChannelConnection.external_account_id != account_id,
+            ).all():
+                logger.info(f"channel-connections: replaced | tenant={tenant.tenant_id} | "
+                            f"{channel}:{other.external_account_id} -> {account_id}")
+                db.session.delete(other)
+        row.token_status = None   # connected (again): clear "needs reconnect"
     row.status = status
     if "display_name" in body:
         row.display_name = (str(body.get("display_name") or "").strip() or None)
+    if "phone_display" in body:
+        row.phone_display = (str(body.get("phone_display") or "").strip()[:64] or None)
+    if "connected_by" in body:
+        row.connected_by = (str(body.get("connected_by") or "").strip()[:255] or None)
     db.session.commit()
 
     logger.info(
@@ -655,6 +686,8 @@ def upsert_connection():
 
 @channel_bp.route("/channel-connections", methods=["DELETE"])
 def delete_connection():
+    """Remove our row only. The account's token and Meta subscription belong to
+    the webhook service; the store admin's Disconnect button removes both."""
     if not _authorized():
         return _error(401, "UNAUTHORIZED", "Missing or invalid X-MiraQ-Channel-Key.")
 
@@ -667,87 +700,17 @@ def delete_connection():
         return _error(404, "UNKNOWN_CHANNEL_ACCOUNT", "No such connection.")
 
     tenant_id = row.tenant_id
-    from routes.instagram_connect import remove_connections
-    remove_connections([row])   # unsubscribes an Instagram Page first
+    db.session.delete(row)
     db.session.commit()
     logger.info(f"channel-connections: deleted | tenant={tenant_id} | {channel}:{account_id}")
     return jsonify({"success": True})
 
 
-# ── Page tokens for the webhook service ──────────────────────────────────────
-# The webhook service sends each reply with the token of the account that was
-# messaged, fetched here (it may cache it in memory for a few minutes, never
-# on disk or in logs). Responses are never logged and never cached.
-
-def _token_row():
-    channel = _norm_channel(request.values.get("channel"))
-    account_id = str(request.values.get("external_account_id") or "").strip()
-    if channel not in ("instagram", "whatsapp"):
-        return None, _error(400, "INVALID_CHANNEL", "Tokens are kept for instagram and whatsapp only.")
-    if not account_id:
-        return None, _error(400, "MISSING_ACCOUNT_ID", "external_account_id is required.")
-    row = ChannelConnection.query.filter_by(channel=channel, external_account_id=account_id).first()
-    if row is None:
-        return None, _error(404, "UNKNOWN_CHANNEL_ACCOUNT", "This account is not connected to any store.")
-    return row, None
-
-
-@channel_bp.route("/channel-connections/token", methods=["GET"])
-def connection_token():
-    """
-    The token to reply from this account with.
-      200 {login_type, page_id, access_token, display_name}
-          login_type "instagram": an Instagram Login token; send through
-          graph.instagram.com; page_id is null.
-          login_type "facebook": a Page token; send through graph.facebook.com.
-      200 (channel=whatsapp) {login_type: "embedded_signup", phone_number_id,
-          business_account_id, access_token, display_name}: the number's
-          business token; send through graph.facebook.com/<phone_number_id>/messages.
-          A number linked by hand has no token (409 NO_TOKEN): keep using the
-          service's own token for it.
-      404 UNKNOWN_CHANNEL_ACCOUNT   not connected to any store
-      403 STORE_INACTIVE            store uninstalled / inactive, or connection disabled
-      409 TOKEN_INVALID             Meta rejected the token, or it expired; the merchant must reconnect
-      409 NO_TOKEN                  connected without a token (e.g. added by hand)
-    """
-    if not _authorized():
-        return _error(401, "UNAUTHORIZED", "Missing or invalid X-MiraQ-Channel-Key.")
-    row, error = _token_row()
-    if error:
-        return error
-    tenant = db.session.get(Tenant, row.tenant_id)
-    if tenant is None or tenant.status not in _SERVABLE_STATUSES or not row.is_active:
-        return _error(403, "STORE_INACTIVE", "The store for this account is not active.")
-    if row.token_status == "invalid" or row.token_expired:
-        return _error(409, "TOKEN_INVALID", "Meta rejected this account's token, or it expired; the store must reconnect.")
-    token = row.access_token
-    if row.channel == "whatsapp":
-        if not token or not row.is_embedded_signup:
-            return _error(409, "NO_TOKEN", "No token is saved for this number (linked by hand).")
-        resp = jsonify({"success": True, "channel": row.channel,
-                        "external_account_id": row.external_account_id,
-                        "login_type": row.login_type, "phone_number_id": row.external_account_id,
-                        "business_account_id": row.business_account_id,
-                        "access_token": token, "display_name": row.display_name})
-        resp.headers["Cache-Control"] = "no-store"
-        return resp, 200
-    # Facebook Login rows send through their Page; Instagram Login rows have none.
-    if not token or not (row.page_id or row.is_instagram_login):
-        return _error(409, "NO_TOKEN", "No token is saved for this account; the store must reconnect.")
-    resp = jsonify({"success": True, "channel": row.channel,
-                    "external_account_id": row.external_account_id,
-                    "login_type": row.login_type or "facebook",
-                    "page_id": row.page_id, "access_token": token,
-                    "display_name": row.display_name})
-    resp.headers["Cache-Control"] = "no-store"
-    return resp, 200
-
-
 @channel_bp.route("/channel-connections/token-invalid", methods=["POST"])
 def connection_token_invalid():
     """
-    The webhook service reports that Meta rejected the token (error 190,
-    after refetching it once). Marks it invalid; the admin then asks the
+    The webhook service reports that Meta rejected an account's token (error
+    190). Marks it invalid; the admin then asks the
     merchant to reconnect. Other Meta errors are not reported here.
     """
     if not _authorized():
@@ -759,7 +722,7 @@ def connection_token_invalid():
         channel=_norm_channel(body.get("channel")),
         external_account_id=str(body.get("external_account_id") or "").strip(),
     ).first()
-    if row is None or not (row.channel == "instagram" or row.is_embedded_signup):
+    if row is None:
         return _error(404, "UNKNOWN_CHANNEL_ACCOUNT", "This account is not connected to any store.")
     row.token_status = "invalid"
     db.session.commit()

@@ -16,10 +16,12 @@ the store and the app:
     GET  /shopify/admin/status                  status of this store; also
                                                 completes the install (below)
     POST /shopify/admin/retry                   re-run a failed setup
+    POST /shopify/admin/instagram/start         {"connect_url"}: the login page to open
+                                                in a pop-up (channel_service.py)
     POST /shopify/admin/instagram/disconnect    remove the Instagram link
     POST /shopify/admin/instagram/settings      AI replies on/off, text only
-    GET  /shopify/admin/instagram/attempt       outcome of a connect started here
-    POST /shopify/admin/instagram/choose        choose one of several accounts
+    POST /shopify/admin/whatsapp/start          {"connect_url"}: the signup page to open
+                                                in a pop-up
     POST /shopify/admin/whatsapp/settings       the "text only" switch
     POST /shopify/admin/whatsapp/disconnect     remove the WhatsApp number
     GET  /shopify/admin/conversations           recent shopper chats (read-only)
@@ -86,7 +88,6 @@ import html
 import json
 import os
 import re
-import urllib.parse
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -96,10 +97,9 @@ from flask import Blueprint, abort, jsonify, make_response, request, send_from_d
 from sqlalchemy import and_, func, or_, text
 from sqlalchemy.exc import SQLAlchemyError
 
-import merchant_session
 from app_config import SHOPIFY_API_VERSION
 from chat_logger import get_logger
-from models import db, ChannelConnection, Conversation, Message, Tenant
+from models import db, Conversation, Message, Tenant
 from models.shopify_token import ShopifyToken
 from routes import instagram_connect
 from routes import whatsapp_connect
@@ -374,38 +374,6 @@ def _setup_state(tenant) -> str:
     return "indexing"  # warming, or anything transitional
 
 
-def _instagram(shop: str, tenant):
-    if (tenant is None or tenant.status == "archived" or not instagram_connect.is_configured()
-            or not instagram_connect.is_offered(shop)):
-        return {"available": False}
-    row = (ChannelConnection.query
-           .filter_by(tenant_id=tenant.tenant_id, channel="instagram")
-           .order_by(ChannelConnection.updated_at.desc())
-           .first())
-    # The connect flow is Facebook Login, which cannot run inside the admin
-    # iframe; the page opens this URL in a pop-up, adding &attempt=<id>, and
-    # shows the outcome itself (instagram_connect: EMBEDDED ADMIN). The owner
-    # token proves the browser is the store owner's (merchant_session.py).
-    connect_url = instagram_connect._url(
-        "instagram/connect?" + urllib.parse.urlencode({"shop": shop, "t": merchant_session.issue(shop)})
-    )
-    connected = row is not None and row.is_active
-    if not connected:
-        return {"available": True, "connected": False, "account": None, "connect_url": connect_url}
-    return {
-        "available": True,
-        "connected": True,
-        "account": row.display_name or row.external_account_id,
-        "page_name": row.page_name,
-        "connected_by": row.connected_by,
-        # No saved token, or Meta rejected it: replies can't be sent until
-        # the merchant connects again.
-        "needs_reconnect": row.needs_reconnect,
-        "settings": row.get_settings(),
-        "connect_url": connect_url,
-    }
-
-
 # ── is the chat embed on? ────────────────────────────────────────────────────
 # Read from the live theme's config/settings_data.json (read_themes). Theme app
 # embeds are blocks there whose type names our block handle, e.g.
@@ -485,10 +453,10 @@ def _status_payload(shop: str, app):
             f"&activateAppId={app.client_id}/{_EMBED_BLOCK_HANDLE}"
         ),
         "widget": _widget_state(shop),
-        "instagram": _instagram(shop, tenant),
-        # Embedded Signup runs on MiraQ's own page, opened in a pop-up
-        # (routes/whatsapp_connect.py); the page refreshes when it closes.
-        "whatsapp": whatsapp_connect.status(tenant, shop),
+        # Connecting runs on the webhook services' own pages, opened in a pop-up
+        # (.../start below); the page asks for the status again when it closes.
+        "instagram": instagram_connect.status(tenant),
+        "whatsapp": whatsapp_connect.status(tenant),
         "store_docs": {"available": _store_docs_offered(shop) and tenant is not None
                        and tenant.status != "archived"},
         "handoff": {"available": _handoff_offered(shop) and tenant is not None
@@ -534,6 +502,31 @@ def admin_retry():
         return jsonify(_status_payload(shop, app)), 200
 
 
+def _start_connect(connect, name: str):
+    """{"connect_url"} from the webhook service, for the pop-up. The session
+    token proves the request comes from this store's admin."""
+    shop, app, token = _session()
+    if shop is None:
+        return token
+    tenant = Tenant.query.filter_by(shopify_domain=shop).first()
+    if not connect.is_offered(tenant):
+        return jsonify({"error": f"{name} isn't available for your store."}), 404
+    url = connect.start(tenant)
+    if not url:
+        return jsonify({"error": f"{name} can't be connected right now. Please try again later."}), 502
+    return jsonify({"connect_url": url}), 200
+
+
+@shopify_admin_bp.route("/shopify/admin/instagram/start", methods=["POST"])
+def admin_instagram_start():
+    return _start_connect(instagram_connect, "Instagram")
+
+
+@shopify_admin_bp.route("/shopify/admin/whatsapp/start", methods=["POST"])
+def admin_whatsapp_start():
+    return _start_connect(whatsapp_connect, "WhatsApp")
+
+
 @shopify_admin_bp.route("/shopify/admin/instagram/disconnect", methods=["POST"])
 def admin_instagram_disconnect():
     shop, app, token = _session()
@@ -543,8 +536,9 @@ def admin_instagram_disconnect():
     tenant = Tenant.query.filter_by(shopify_domain=shop).first()
     if tenant is None or tenant.status == "archived":
         return jsonify({"error": "store not found"}), 404
-    removed = instagram_connect.disconnect_store(tenant)  # unsubscribes the Page first
-    logger.info(f"shopify admin: instagram disconnected | shop={shop} removed={removed}")
+    if not instagram_connect.disconnect(tenant):
+        return jsonify({"error": "Instagram couldn't be disconnected. Please try again."}), 502
+    logger.info(f"shopify admin: instagram disconnected | shop={shop}")
     return jsonify(_status_payload(shop, app)), 200
 
 
@@ -572,8 +566,9 @@ def admin_whatsapp_disconnect():
     tenant = Tenant.query.filter_by(shopify_domain=shop).first()
     if tenant is None or tenant.status == "archived":
         return jsonify({"error": "store not found"}), 404
-    removed = whatsapp_connect.disconnect_store(tenant)  # unsubscribes the WABA first
-    logger.info(f"shopify admin: whatsapp disconnected | shop={shop} removed={removed}")
+    if not whatsapp_connect.disconnect(tenant):
+        return jsonify({"error": "WhatsApp couldn't be disconnected. Please try again."}), 502
+    logger.info(f"shopify admin: whatsapp disconnected | shop={shop}")
     return jsonify(_status_payload(shop, app)), 200
 
 
@@ -586,48 +581,10 @@ def admin_instagram_settings():
     tenant = Tenant.query.filter_by(shopify_domain=shop).first()
     if tenant is None or tenant.status == "archived":
         return jsonify({"error": "store not found"}), 404
-    row = (ChannelConnection.query
-           .filter_by(tenant_id=tenant.tenant_id, channel="instagram")
-           .order_by(ChannelConnection.updated_at.desc())
-           .first())
-    if row is None:
+    if not instagram_connect.update_settings(tenant, request.get_json(silent=True) or {}):
         return jsonify({"error": "instagram not connected"}), 404
-    row.update_settings(request.get_json(silent=True) or {})
-    db.session.commit()
-    logger.info(f"shopify admin: instagram settings | shop={shop} settings={row.get_settings()}")
+    logger.info(f"shopify admin: instagram settings | shop={shop}")
     return jsonify(_status_payload(shop, app)), 200
-
-
-@shopify_admin_bp.route("/shopify/admin/instagram/attempt", methods=["GET"])
-def admin_instagram_attempt():
-    """
-    Where a connect started from this page stands: waiting, expired, or its
-    outcome (connected, choose + account labels, cancelled, no_account,
-    taken, failed, error). The page asks every few seconds while it waits.
-    """
-    shop, app, token = _session()
-    if shop is None:
-        return token
-    attempt = instagram_connect.attempt_param(request.args.get("id"))
-    if not attempt:
-        return jsonify({"error": "bad_attempt"}), 400
-    return jsonify(instagram_connect.attempt_view(shop, attempt)), 200
-
-
-@shopify_admin_bp.route("/shopify/admin/instagram/choose", methods=["POST"])
-def admin_instagram_choose():
-    """Connect the account chosen from a "choose" outcome. Body: {attempt, account}."""
-    shop, app, token = _session()
-    if shop is None:
-        return token
-    body = request.get_json(silent=True) or {}
-    attempt = instagram_connect.attempt_param(body.get("attempt"))
-    account = str(body.get("account") or "").strip()
-    if not attempt or not account:
-        return jsonify({"error": "bad_request"}), 400
-    result = instagram_connect.choose_for_attempt(shop, attempt, account)
-    logger.info(f"shopify admin: instagram account chosen | shop={shop} status={result['status']}")
-    return jsonify({"attempt": result, "status": _status_payload(shop, app)}), 200
 
 
 # ── conversations (read-only) ────────────────────────────────────────────────

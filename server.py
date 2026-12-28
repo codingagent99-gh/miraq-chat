@@ -39,8 +39,6 @@ from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT
 from routes.channel import channel_bp
 from routes.channel_link import channel_link_bp
 from routes.channel_admin import channel_admin_bp
-from routes.instagram_connect import instagram_connect_bp
-from routes.whatsapp_connect import whatsapp_connect_bp
 from routes.translation_admin import translation_admin_bp
 from routes.shopify_apps_admin import shopify_apps_admin_bp
 from routes.dev_shopify import dev_shopify_bp
@@ -168,13 +166,11 @@ with app.app_context():
     from models.shopify_token import ShopifyToken
     from models.channel_connection import ChannelConnection
     from models.shopify_app import ShopifyApp
-    from models.instagram_connect_attempt import InstagramConnectAttempt
     from models.customer_data_encryption import CustomerDataEncryption
     db.metadata.create_all(
         bind=db.engine,
         tables=[Tenant.__table__, ShopifyToken.__table__, ChannelConnection.__table__,
-                ShopifyApp.__table__, InstagramConnectAttempt.__table__,
-                CustomerDataEncryption.__table__],
+                ShopifyApp.__table__, CustomerDataEncryption.__table__],
     )
     # Shopper data encryption (customer_crypto.py). Raises - and so stops the
     # server - when the key is missing or wrong, rather than serve chats that
@@ -202,8 +198,6 @@ app.register_blueprint(shopify_admin_bp)
 app.register_blueprint(channel_bp)
 app.register_blueprint(channel_link_bp)
 app.register_blueprint(channel_admin_bp)
-app.register_blueprint(instagram_connect_bp)
-app.register_blueprint(whatsapp_connect_bp)
 app.register_blueprint(translation_admin_bp)
 app.register_blueprint(shopify_apps_admin_bp)
 # Local-dev Shopify tenant provisioning. Every route 404s unless

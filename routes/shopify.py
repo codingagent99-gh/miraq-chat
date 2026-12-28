@@ -436,7 +436,10 @@ def shopify_app_uninstalled():
             exc_info=True,
         )
 
-    from routes.deactivation import teardown_tenant
+    # Unlink the store's Instagram account and WhatsApp number, as the
+    # WordPress uninstall does. A failure is logged and never blocks the teardown.
+    from routes.deactivation import _disconnect_instagram, teardown_tenant
+    _disconnect_instagram(tenant)
     result = teardown_tenant(tenant, log_prefix="app-uninstalled")
     if not result["success"]:
         # 500 so Shopify retries — teardown is idempotent, and the
