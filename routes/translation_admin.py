@@ -76,7 +76,8 @@ def _view(tenant) -> dict:
 
 
 def _save(tenant, settings_dict) -> None:
-    features = dict(tenant.features or {})
+    import tenant_features
+    features = tenant_features.current(tenant)
     if settings_dict is None:
         features.pop(FEATURE_KEY, None)
     else:

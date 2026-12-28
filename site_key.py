@@ -103,7 +103,8 @@ def public_key_for(tenant) -> Optional[Ed25519PublicKey]:
 
 def store_public_key(tenant, b64: str) -> None:
     """Record the store's public key. The caller commits."""
-    features = dict(getattr(tenant, "features", None) or {})
+    import tenant_features
+    features = tenant_features.current(tenant)
     features["site_key"] = {
         "public_key": normalize_public_key(b64),
         "registered_at": datetime.now(timezone.utc).isoformat(),
@@ -116,7 +117,8 @@ def store_public_key(tenant, b64: str) -> None:
 
 
 def clear_public_key(tenant) -> None:
-    features = dict(getattr(tenant, "features", None) or {})
+    import tenant_features
+    features = tenant_features.current(tenant)
     entry = features.pop("site_key", None)
     if entry is not None:
         tenant.features = features

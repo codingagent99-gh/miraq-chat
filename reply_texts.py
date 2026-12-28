@@ -529,7 +529,8 @@ def apply_to_tenant(tenant, edits, who: Optional[dict] = None) -> dict:
     changes, errors = validate(edits)
     if errors:
         return errors
-    features = dict(getattr(tenant, "features", None) or {})
+    import tenant_features
+    features = tenant_features.current(tenant)
     current = overrides_from(features)
     meta = meta_from(features)
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")

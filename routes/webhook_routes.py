@@ -450,12 +450,13 @@ def woocommerce_channel_sign_in(license_id):
     if err:
         return err
     from sqlalchemy.orm.attributes import flag_modified
+    import tenant_features
     body = request.get_json(silent=True)
     supports = body.get("supports") if isinstance(body, dict) else None
     known = ("channel_sign_in", "channel_cart", "channel_admin")
     wanted = ({name: name in supports for name in known} if isinstance(supports, list)
               else {"channel_sign_in": True})
-    features = dict(tenant_row.features or {})
+    features = tenant_features.current(tenant_row)
     changed = {k: v for k, v in wanted.items() if bool(features.get(k)) != v}
     if changed:
         features.update(changed)

@@ -93,7 +93,8 @@ def apply_to_tenant(tenant, raw) -> bool:
     clean = normalize(raw)
     if clean is None:
         return False
-    features = dict(getattr(tenant, "features", None) or {})
+    import tenant_features
+    features = tenant_features.current(tenant)
     features[FEATURE_KEY] = clean
     tenant.features = features  # reassign: plain JSONB has no in-place change tracking
     return True
