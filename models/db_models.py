@@ -22,7 +22,7 @@ from flask_sqlalchemy.session import Session as FSASession
 from customer_crypto import EncryptedID, EncryptedJSON, EncryptedText
 
 _CONTROL_PLANE_TABLES = frozenset({"tenants", "shopify_tokens", "channel_connections", "shopify_apps",
-                                   "customer_data_encryption"})
+                                   "instagram_connect_attempts", "customer_data_encryption"})
 
 def _targets_control_plane(mapper) -> bool:
     """True if this ORM operation is for a control-plane model"""
