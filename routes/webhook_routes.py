@@ -20,6 +20,20 @@ POST /webhooks/woocommerce/<license_id>/docs-push
     route itself (store_docs/fetch.py). Same daily-sweep fallback.
     Signed with purpose "docs-push".
 
+GET  /webhooks/woocommerce/<license_id>/overview?days=<7|30>&channel=<website|instagram|whatsapp>&tz=<time zone>
+    The plugin's Home page, in one call: the chat numbers (admin_overview.py)
+    and the latest chats ("numbers" and "recent" are null when the store's
+    database can't be read), what the chat answers from, and the Instagram and
+    WhatsApp status. channel is optional and only narrows the numbers and the
+    latest chats. Signed with purpose "overview".
+
+GET  /webhooks/woocommerce/<license_id>/conversations?before=<cursor>&limit=<1..50>&channel=<...>
+GET  /webhooks/woocommerce/<license_id>/conversations/<id>
+    The plugin's Conversations page: a page of chats, latest first, with the
+    channels in use ("channels"), and one chat's messages. Read-only, and the
+    same answers as the Shopify admin's (routes/shopify_admin.py). Signed with
+    purposes "conversations-list" and "conversation".
+
 GET  /webhooks/woocommerce/<license_id>/docs
 POST /webhooks/woocommerce/<license_id>/docs-upload
 POST /webhooks/woocommerce/<license_id>/docs-delete
@@ -268,6 +282,121 @@ def _store_call(license_id: str, purpose: str, label: str):
         logger.warning(f"{label}: invalid credentials | tenant={license_id}")
         return None, (jsonify({"error": "unauthorized"}), 401)
     return tenant_row, None
+
+
+# ── Home (the plugin's Home page) ────────────────────────────────────────────
+
+_RECENT_CHATS = 5
+
+
+def _from_store_db(tenant_row, label: str, read, empty, failed=None):
+    """
+    read() with the store's own database bound. `empty` when the store never got
+    a database (no chats, which isn't an error); `failed` when it can't be read.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+    if not tenant_row.db_name:
+        return empty
+    from store_registry import bind_tenant_db
+    bind_tenant_db(tenant_row)
+    try:
+        return read()
+    except SQLAlchemyError as e:
+        db.session.rollback()
+        if tenant_row.status == "provision_failed":
+            return empty
+        logger.error(f"{label}: store database unavailable | tenant={tenant_row.license_id} | {type(e).__name__}: {e}")
+        return failed
+
+
+def _channel_arg():
+    """(channel, None) from ?channel= (None: all), or (None, error response)."""
+    import admin_overview
+    channel = request.args.get("channel") or None
+    if channel is not None and channel not in admin_overview.CHANNELS:
+        return None, (jsonify({"error": "malformed payload"}), 400)
+    return channel, None
+
+
+def _private(payload):
+    resp = jsonify(payload)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp, 200
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/overview", methods=["GET"])
+def woocommerce_overview(license_id):
+    tenant_row, err = _store_call(license_id, "overview", "Overview")
+    if err:
+        return err
+    import admin_overview
+    from routes import instagram_connect, shopify_admin, whatsapp_connect
+    channel, err = _channel_arg()
+    if err:
+        return err
+    raw_days = request.args.get("days") or "30"
+    if raw_days not in ("7", "30"):
+        return jsonify({"error": "malformed payload"}), 400
+    days = int(raw_days)
+    # The numbers are per day in the store's own time zone.
+    _remember_store_timezone(tenant_row, request.args.get("tz"))
+    channels = {"instagram": instagram_connect.wp_status(tenant_row),
+                "whatsapp": whatsapp_connect.wp_status(tenant_row)}
+    numbers, recent = _from_store_db(
+        tenant_row, "Overview",
+        lambda: (admin_overview.numbers(tenant_row, days, channel),
+                 shopify_admin._list_conversations(None, _RECENT_CHATS, channel)[0]),
+        empty=(admin_overview.no_numbers(tenant_row, days), []),
+        failed=(None, None))
+    return _private({"days": days, "channel": channel, **channels, "numbers": numbers, "recent": recent,
+                     "knowledge": admin_overview.knowledge(tenant_row)})
+
+
+# ── Conversations (the plugin's Conversations page, read-only) ───────────────
+
+_CHATS_UNAVAILABLE = "Conversations couldn't load. Try again in a minute."
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/conversations", methods=["GET"])
+def woocommerce_conversations(license_id):
+    tenant_row, err = _store_call(license_id, "conversations-list", "ConversationsList")
+    if err:
+        return err
+    from routes import instagram_connect, shopify_admin, whatsapp_connect
+    channel, err = _channel_arg()
+    if err:
+        return err
+    before = request.args.get("before")
+    cursor = shopify_admin._decode_cursor(before) if before else None
+    if before and cursor is None:
+        return jsonify({"error": "malformed payload"}), 400
+    in_use = ["website"]
+    for name, connect in (("instagram", instagram_connect), ("whatsapp", whatsapp_connect)):
+        if connect.wp_status(tenant_row).get("connected"):
+            in_use.append(name)
+    limit = shopify_admin._page_size(request.args.get("limit"))
+    found = _from_store_db(tenant_row, "ConversationsList",
+                           lambda: shopify_admin._list_conversations(cursor, limit, channel), empty=([], False))
+    if found is None:
+        return jsonify({"error": _CHATS_UNAVAILABLE}), 503
+    rows, has_more = found
+    return _private({"conversations": rows, "has_more": has_more, "channels": in_use})
+
+
+@webhook_bp.route("/webhooks/woocommerce/<license_id>/conversations/<uuid:conversation_id>", methods=["GET"])
+def woocommerce_conversation(license_id, conversation_id):
+    tenant_row, err = _store_call(license_id, "conversation", "Conversation")
+    if err:
+        return err
+    from routes import shopify_admin
+    # None from the read is "no such chat"; False is "couldn't read".
+    found = _from_store_db(tenant_row, "Conversation",
+                           lambda: shopify_admin._transcript(conversation_id), empty=None, failed=False)
+    if found is False:
+        return jsonify({"error": _CHATS_UNAVAILABLE}), 503
+    if found is None:
+        return jsonify({"error": "This conversation isn't there any more. Conversations are deleted after 30 days."}), 404
+    return _private(found)
 
 
 @webhook_bp.route("/webhooks/woocommerce/<license_id>/docs", methods=["GET"])
