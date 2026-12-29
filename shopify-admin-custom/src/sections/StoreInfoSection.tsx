@@ -1,20 +1,14 @@
 import { useEffect, useState } from "react";
 import { ApiError, fetchStoreInfo, refreshStoreInfo, saveStoreInfo } from "../api";
-import type { StoreInfo, StoreInfoChoices, StoreInfoKind, StoreInfoOption } from "../types";
+import type { StoreInfo, StoreInfoChoices } from "../types";
 import SaveBar from "../components/SaveBar";
 import { useLoadingBar } from "../components/loading";
+import StoreInfoFields, { storeInfoChanged } from "./StoreInfoFields";
 
 // Store Info: which Shopify policy or Online Store page MiraQ quotes when a
 // shopper asks about shipping, returns, privacy or common questions — the Shopify
 // counterpart of the WordPress plugin's Store Info tab
 // (store_docs/shopify_fetch.py). Saved through the admin save bar.
-
-const KINDS: { kind: StoreInfoKind; label: string; policy: string }[] = [
-  { kind: "shipping", label: "Shipping", policy: "Shipping policy" },
-  { kind: "returns", label: "Returns & Refunds", policy: "Refund policy" },
-  { kind: "faq", label: "FAQ", policy: "" },
-  { kind: "privacy", label: "Privacy policy", policy: "Privacy policy" },
-];
 
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -93,9 +87,7 @@ export default function StoreInfoSection() {
     );
   }
 
-  const changed = KINDS.some(({ kind }) => draft[kind] !== info.choices[kind]);
-  const visible = (options: StoreInfoOption[], current: string) =>
-    options.filter((o) => o.usable || o.value === current);
+  const changed = storeInfoChanged(info, draft);
 
   // The save bar shows only for the merchant's own edits. Picks MiraQ
   // pre-selected (never saved) are confirmed from the banner instead, so
@@ -133,47 +125,11 @@ export default function StoreInfoSection() {
 
       <s-section>
         <s-stack gap="base">
-          {KINDS.map(({ kind, label, policy }) => {
-            const current = draft[kind];
-            const policies = visible(info.policies, current);
-            const pages = visible(info.pages, current);
-            const warning = current === info.choices[kind] ? info.warnings[kind] : undefined;
-            const preselected =
-              !info.saved && policy && current !== "" && current === info.choices[kind];
-            return (
-              <s-select
-                key={kind}
-                label={label}
-                value={current}
-                error={warning}
-                details={preselected ? `Pre-selected: your Shopify ${policy}.` : undefined}
-                onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  setDraft((d) => (d ? { ...d, [kind]: value } : d));
-                }}
-              >
-                <s-option value="">— None —</s-option>
-                {policies.length > 0 && (
-                  <s-option-group label="Shopify policies">
-                    {policies.map((o) => (
-                      <s-option key={o.value} value={o.value}>
-                        {o.label}
-                      </s-option>
-                    ))}
-                  </s-option-group>
-                )}
-                {pages.length > 0 && (
-                  <s-option-group label="Pages">
-                    {pages.map((o) => (
-                      <s-option key={o.value} value={o.value}>
-                        {o.label}
-                      </s-option>
-                    ))}
-                  </s-option-group>
-                )}
-              </s-select>
-            );
-          })}
+          <StoreInfoFields
+            info={info}
+            draft={draft}
+            onChange={(kind, value) => setDraft((d) => (d ? { ...d, [kind]: value } : d))}
+          />
           <s-text color="subdued">
             One policy or page can cover several items, e.g. a single "Shipping & Returns" page.
           </s-text>

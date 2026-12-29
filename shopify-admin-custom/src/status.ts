@@ -1,9 +1,23 @@
 import { useEffect, useState } from "react";
 import { fetchSupport } from "./api";
-import type { Status } from "./types";
+import type { Channel, Status } from "./types";
 
 // One status badge per channel / area, the same wording everywhere:
 // On · Off · Connected · Paused · Needs attention · Not connected.
+
+export const CHANNEL_LABELS: Record<Channel, string> = {
+  website: "Website",
+  instagram: "Instagram",
+  whatsapp: "WhatsApp",
+};
+
+/** The website, then the messaging channels this store has connected. */
+export function channelsInUse(status: Status): Channel[] {
+  const channels: Channel[] = ["website"];
+  if (status.instagram.available && status.instagram.connected) channels.push("instagram");
+  if (status.whatsapp.available && status.whatsapp.connected) channels.push("whatsapp");
+  return channels;
+}
 
 export type Tone = "success" | "warning" | "critical" | "info" | "neutral";
 

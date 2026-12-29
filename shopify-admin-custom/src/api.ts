@@ -1,5 +1,6 @@
 import { API_ROOT } from "./router";
 import type {
+  Channel,
   ConversationPage,
   DocumentUploaded,
   DocumentsList,
@@ -7,13 +8,13 @@ import type {
   HandoffSettings,
   StoreInfo,
   StoreInfoChoices,
-  InstagramAttempt,
   Replies,
   RepliesCsv,
   RepliesCsvCheck,
   ChannelAdmin,
-  InstagramChooseResult,
   InstagramSettings,
+  Overview,
+  OverviewDays,
   WhatsAppSettings,
   Status,
   Transcript,
@@ -94,19 +95,26 @@ export const disconnectInstagram = () =>
 export const saveInstagramSettings = (changes: Partial<InstagramSettings>) =>
   call<Status>("admin/instagram/settings", "POST", changes);
 
-/** Where a connect started from this page stands (the pop-up writes its outcome there). */
-export const fetchInstagramAttempt = (id: string) =>
-  call<InstagramAttempt>(`admin/instagram/attempt?id=${encodeURIComponent(id)}`, "GET");
+/** The page that starts the Instagram login / WhatsApp signup, for the pop-up. */
+export const startInstagram = () =>
+  call<{ connect_url: string }>("admin/instagram/start", "POST");
 
-/** Connect the account chosen from a "choose" outcome. */
-export const chooseInstagramAccount = (attempt: string, account: string) =>
-  call<InstagramChooseResult>("admin/instagram/choose", "POST", { attempt, account });
+export const startWhatsApp = () =>
+  call<{ connect_url: string }>("admin/whatsapp/start", "POST");
 
 /** One page of recent conversations; `before` is the cursor of the last row shown. */
-export const fetchConversations = (before?: string) => {
-  const q = new URLSearchParams({ limit: "25" });
+export const fetchConversations = (before?: string, channel?: Channel | null, limit = 25) => {
+  const q = new URLSearchParams({ limit: String(limit) });
   if (before) q.set("before", before);
+  if (channel) q.set("channel", channel);
   return call<ConversationPage>(`admin/conversations?${q.toString()}`, "GET");
+};
+
+/** The Home page's numbers; channel null: all channels. */
+export const fetchOverview = (days: OverviewDays, channel: Channel | null) => {
+  const q = new URLSearchParams({ days: String(days) });
+  if (channel) q.set("channel", channel);
+  return call<Overview>(`admin/overview?${q.toString()}`, "GET");
 };
 
 export const fetchTranscript = (id: string) =>

@@ -1,19 +1,13 @@
-import { useEffect, useState } from "react";
+import { startWhatsApp } from "../api";
+import { useConnect } from "../components/connect";
 import type { WhatsAppSettings, WhatsAppStatus } from "../types";
-
-/** How often the page checks whether the pop-up has been closed. */
-const POLL_MS = 1000;
-
-type Phase =
-  | { kind: "idle" }
-  | { kind: "waiting"; url: string; blocked: boolean };
 
 interface Props {
   whatsapp: Extract<WhatsAppStatus, { available: true }>;
   working: boolean;
   onDisconnect: () => void;
   onSaveSettings: (changes: Partial<WhatsAppSettings>) => void;
-  /** Reload the status (after the pop-up closes). */
+  /** Reload the status (while and after the pop-up is open). */
   onRefresh: () => void;
 }
 
@@ -29,10 +23,9 @@ function Requirements() {
 }
 
 /**
- * Embedded Signup can't run in the admin iframe, so it runs on MiraQ's own
- * page (routes/whatsapp_connect.py) in a pop-up. That page finishes the
- * connection itself; this section only waits for the pop-up to close and
- * then reloads the status.
+ * Connect / disconnect the store's WhatsApp number. The signup can't run
+ * inside the admin, so it opens in a pop-up (components/connect.ts), which also
+ * tells the merchant when it didn't work.
  */
 export default function WhatsAppSection({
   whatsapp,
@@ -41,58 +34,32 @@ export default function WhatsAppSection({
   onSaveSettings,
   onRefresh,
 }: Props) {
-  const [phase, setPhase] = useState<Phase>({ kind: "idle" });
-  const [popup, setPopup] = useState<Window | null>(null);
+  const { phase, start, stop } = useConnect({
+    name: "WhatsApp",
+    getUrl: startWhatsApp,
+    account: whatsapp.connected && !whatsapp.needs_reconnect ? whatsapp.number : null,
+    onRefresh,
+  });
 
-  const start = () => {
-    const win = window.open(
-      whatsapp.connect_url,
-      "miraq_whatsapp_connect",
-      "popup=yes,width=600,height=760",
-    );
-    setPopup(win);
-    setPhase({ kind: "waiting", url: whatsapp.connect_url, blocked: win === null });
-  };
-
-  useEffect(() => {
-    if (phase.kind !== "waiting" || popup === null) return;
-    const timer = window.setInterval(() => {
-      if (!popup.closed) return;
-      window.clearInterval(timer);
-      setPopup(null);
-      setPhase({ kind: "idle" });
-      onRefresh();
-    }, POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [phase.kind, popup, onRefresh]);
-
-  const done = () => {
-    setPhase({ kind: "idle" });
-    onRefresh();
-  };
-
-  if (phase.kind === "waiting") {
+  if (phase.kind !== "idle") {
     return (
       <s-section>
         <s-stack direction="inline" gap="small-200" alignItems="center">
           <s-spinner accessibilityLabel="Waiting for WhatsApp" />
           <s-text>Finish connecting in the WhatsApp window.</s-text>
         </s-stack>
-        {phase.blocked && (
+        {phase.kind === "waiting" && phase.blocked && (
           <s-paragraph>
             Your browser blocked the window.{" "}
             <s-link href={phase.url} target="_blank">
               Open the WhatsApp setup
             </s-link>{" "}
-            instead, then click Done when you've finished.
+            instead; this page updates when you're done.
           </s-paragraph>
         )}
-        <s-stack direction="inline" gap="small-200">
-          {phase.blocked && <s-button onClick={done}>Done</s-button>}
-          <s-button variant="tertiary" onClick={done}>
-            Cancel
-          </s-button>
-        </s-stack>
+        <s-button variant="tertiary" onClick={stop}>
+          Cancel
+        </s-button>
       </s-section>
     );
   }

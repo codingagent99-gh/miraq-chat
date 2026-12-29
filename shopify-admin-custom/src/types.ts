@@ -12,38 +12,29 @@ export interface InstagramSettings {
   text_only: boolean;
 }
 
-/** _instagram(): only "available" when Instagram connect is configured
- *  on the backend and the store isn't archived. */
+/** instagram_connect.status(): only "available" when the Instagram webhook
+ *  service is set up on the backend and Instagram is offered to this store. */
 export type InstagramStatus =
   | { available: false }
   | {
       available: true;
       connected: false;
       account: null;
-      /** The Instagram login can't run in the admin iframe — opened in a pop-up,
-       *  with &attempt=<id> added; the outcome is read back from
-       *  GET /shopify/admin/instagram/attempt. */
-      connect_url: string;
     }
   | {
       available: true;
       connected: true;
       /** "@handle" */
       account: string;
-      /** The Facebook Page linked to the account (Facebook Login only; null
-       *  for accounts connected with Instagram Login). */
-      page_name: string | null;
-      /** Who connected it: the Facebook user, or the Instagram account's name. */
+      /** Who connected it. */
       connected_by: string | null;
-      /** No saved token, Meta rejected it, or it expired: replies can't be sent. */
+      /** The account's token stopped working: replies can't be sent. */
       needs_reconnect: boolean;
       settings: InstagramSettings;
-      connect_url: string;
     };
 
-/** whatsapp_connect.status(): "available" only when Embedded Signup is
- *  configured on the backend (META_WHATSAPP_CONFIG_ID) and offered to this
- *  store. connect_url opens MiraQ's own Embedded Signup page in a pop-up. */
+/** whatsapp_connect.status(): only "available" when the WhatsApp webhook
+ *  service is set up on the backend and WhatsApp is offered to this store. */
 export type WhatsAppStatus =
   | { available: false }
   | {
@@ -53,11 +44,10 @@ export type WhatsAppStatus =
       number: string | null;
       /** The number's verified business name. */
       name: string | null;
-      /** Meta rejected the saved token: replies can't be sent. */
+      /** The number's token stopped working: replies can't be sent. */
       needs_reconnect: boolean;
       /** The number's switch; null when nothing is connected. */
       settings: WhatsAppSettings | null;
-      connect_url: string;
     };
 
 /** text_only on: emoji-only messages get no reply (off by default). */
@@ -68,43 +58,6 @@ export interface WhatsAppSettings {
 /** Whether the chat app embed is switched on in the live theme. "unknown"
  *  when the theme couldn't be read (e.g. read_themes not yet approved). */
 export type WidgetState = "on" | "off" | "unknown";
-
-// GET /shopify/admin/instagram/attempt and POST /shopify/admin/instagram/choose
-// (routes/shopify_admin.py, instagram_connect.attempt_view / choose_for_attempt).
-
-/** "waiting" until the pop-up's outcome is recorded; "expired" after 10 minutes. */
-export type InstagramAttemptStatus =
-  | "waiting"
-  | "expired"
-  | "connected"
-  | "choose"
-  | "cancelled"
-  | "no_account"
-  | "taken"
-  | "failed"
-  | "error";
-
-/** One account to choose from. No tokens ever reach the page. */
-export interface InstagramAccountChoice {
-  id: string;
-  /** "@handle" */
-  label: string;
-  /** The Facebook Page it is linked to. */
-  page: string;
-}
-
-export interface InstagramAttempt {
-  status: InstagramAttemptStatus;
-  /** "@handle" for connected / taken / failed. */
-  account?: string | null;
-  /** Only for "choose". */
-  accounts?: InstagramAccountChoice[];
-}
-
-export interface InstagramChooseResult {
-  attempt: InstagramAttempt;
-  status: Status;
-}
 
 /** Only the MIRAQ_SUPPORT_* / MIRAQ_PRIVACY_URL values that are set. */
 export interface Support {
@@ -122,7 +75,11 @@ export interface Status {
   instagram: InstagramStatus;
   whatsapp: WhatsAppStatus;
   /** Store Info and Documents sections: custom-distribution apps only. */
-  store_docs: { available: boolean };
+  store_docs: {
+    available: boolean;
+    /** The merchant has checked and saved Store Info. */
+    saved: boolean;
+  };
   /** Human support (WhatsApp handoff) section: custom-distribution apps only for now. */
   handoff: { available: boolean };
   support: Support;
@@ -131,12 +88,17 @@ export interface Status {
 // GET /shopify/admin/conversations and /shopify/admin/conversations/<id>
 // (routes/shopify_admin.py). Read-only; App Store requirement 5.1.5.
 
+/** Where a shopper chats. */
+export type Channel = "website" | "instagram" | "whatsapp";
+
 export interface ConversationSummary {
   id: string;
   started_at: string;
   last_active_at: string;
   /** Shopify customer id of a signed-in shopper; null for guests. */
   customer_id: string | null;
+  /** null on an older Instagram/WhatsApp chat until its next message. */
+  channel: Channel | null;
   message_count: number;
   /** The shopper's first message, shortened. */
   first_question: string;
@@ -161,9 +123,44 @@ export interface Transcript {
   id: string;
   started_at: string;
   customer_id: string | null;
+  channel: Channel | null;
   messages: TranscriptMessage[];
   /** More messages than the backend returns for one conversation. */
   truncated: boolean;
+}
+
+// GET /shopify/admin/overview (admin_overview.py).
+
+export type Topic =
+  | "products"
+  | "product_details"
+  | "orders"
+  | "cart"
+  | "discounts"
+  | "policies"
+  | "person";
+
+export type OverviewDays = 7 | 30;
+
+export interface Overview {
+  days: OverviewDays;
+  channel: Channel | null;
+  conversations: number;
+  replies: number;
+  /** Conversations where the shopper asked for a person. */
+  asked_for_person: number;
+  /** One per day, oldest first; the days are the store's own ("2026-12-29"). */
+  per_day: { date: string; conversations: number }[];
+  /** The most asked about, most first, in conversations. */
+  topics: { topic: Topic; conversations: number }[];
+  /** What the chat answers from; null where it couldn't be read. */
+  knowledge: {
+    products: number | null;
+    products_updated_at: string | null;
+    policies: number | null;
+    pages: number | null;
+    documents: number | null;
+  };
 }
 
 // GET/POST /shopify/admin/store-info (routes/shopify_admin.py,

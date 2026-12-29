@@ -447,6 +447,7 @@ def _widget_state(shop: str) -> str:
 
 
 def _status_payload(shop: str, app):
+    from store_docs.shopify_fetch import saved_choices
     tenant = Tenant.query.filter_by(shopify_domain=shop).first()
     return {
         "shop": shop,
@@ -460,8 +461,10 @@ def _status_payload(shop: str, app):
         # (.../start below); the page asks for the status again when it closes.
         "instagram": instagram_connect.status(tenant),
         "whatsapp": whatsapp_connect.status(tenant),
+        # "saved": the merchant has checked and saved Store Info (a setup step on Home).
         "store_docs": {"available": _store_docs_offered(shop) and tenant is not None
-                       and tenant.status != "archived"},
+                       and tenant.status != "archived",
+                       "saved": tenant is not None and saved_choices(tenant) is not None},
         "handoff": {"available": _handoff_offered(shop) and tenant is not None
                     and tenant.status != "archived"},
         "support": {k: v for k, v in _SUPPORT.items() if v},

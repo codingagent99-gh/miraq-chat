@@ -9,7 +9,6 @@ interface Props {
   working: boolean;
   onDisconnect: () => void;
   onSaveSettings: (changes: Partial<InstagramSettings>) => void;
-  onStatus: (status: Status) => void;
   onRefresh: () => void;
 }
 
