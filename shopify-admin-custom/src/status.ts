@@ -69,7 +69,7 @@ export function catalogBadge(status: Status): Badge {
 
 /**
  * Human support (WhatsApp) badge. The status payload doesn't carry it, so it is
- * read from /admin/support; undefined while loading or if it couldn't be read.
+ * read from /admin/support; undefined while loading, null when not offered.
  */
 export function useSupportBadge(status: Status): Badge | null | undefined {
   const [badge, setBadge] = useState<Badge | null | undefined>(
@@ -84,7 +84,7 @@ export function useSupportBadge(status: Status): Badge | null | undefined {
         setBadge(h.enabled && h.link ? { tone: "success", label: "On" } : { tone: "neutral", label: "Off" });
       })
       .catch(() => {
-        if (!stopped) setBadge(undefined);
+        if (!stopped) setBadge({ tone: "neutral", label: "Not checked" });
       });
     return () => {
       stopped = true;

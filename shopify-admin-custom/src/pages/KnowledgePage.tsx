@@ -1,6 +1,5 @@
 import type { Status } from "../types";
 import AppPage from "../components/AppPage";
-import Annotated from "../components/Annotated";
 import StoreInfoSection from "../sections/StoreInfoSection";
 import DocumentsSection from "../sections/DocumentsSection";
 
@@ -20,21 +19,10 @@ export default function KnowledgePage({ status }: { status: Status }) {
 
   return (
     <AppPage heading="Knowledge" shop={status.shop}>
-      <Annotated
-        title="Store info"
-        description="The policy or page MiraQ quotes, with a link, when shoppers ask about shipping, returns, your FAQ or privacy. If nothing is picked, the chat says it doesn't have that information."
-      >
+      <div className="mq mq-home">
         <StoreInfoSection />
-      </Annotated>
-
-      <s-divider />
-
-      <Annotated
-        title="Documents"
-        description="Word documents (.docx) the chat answers from, such as warranty terms, a care guide or installation notes."
-      >
         <DocumentsSection />
-      </Annotated>
+      </div>
     </AppPage>
   );
 }

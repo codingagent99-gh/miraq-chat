@@ -56,96 +56,32 @@ export default function StoreInfoSection() {
     }
   };
 
-  if (state.kind === "loading") {
-    return (
-      <s-section>
-        <s-text color="subdued">Loading your policies and pages…</s-text>
-      </s-section>
-    );
-  }
-
-  if (state.kind === "error") {
-    return (
-      <s-banner tone="critical" heading="Store info couldn't load">
-        <s-paragraph>{state.message}</s-paragraph>
-        <s-button slot="secondary-actions" onClick={() => void load()}>
-          Try again
-        </s-button>
-      </s-banner>
-    );
-  }
-
-  const { info } = state;
-  if (info.needs_permission || draft === null) {
-    return (
-      <s-banner tone="warning" heading="Approve MiraQ's updated permissions">
-        <s-paragraph>
-          MiraQ needs permission to read your store's policies and pages to answer shipping,
-          returns and FAQ questions. Reload this page and approve the update Shopify shows you.
-        </s-paragraph>
-      </s-banner>
-    );
-  }
-
-  const changed = storeInfoChanged(info, draft);
-
+  const info = state.kind === "ok" && !state.info.needs_permission ? state.info : null;
   // The save bar shows only for the merchant's own edits. Picks MiraQ
-  // pre-selected (never saved) are confirmed from the banner instead, so
+  // pre-selected (never saved) are confirmed from the strip instead, so
   // opening the page doesn't block leaving it.
-  const dirty = changed;
-  const confirmFirst = !info.saved && !changed;
+  const dirty = info !== null && draft !== null && storeInfoChanged(info, draft);
 
   return (
-    <>
+    <section className="mq-card" aria-labelledby="mq-store-info">
       <SaveBar
         id="miraq-store-info-save"
         dirty={dirty}
         saving={busy === "save"}
         canSave={busy === null}
-        onSave={() => void run("save", () => saveStoreInfo(draft), "Store info saved")}
-        onDiscard={() => setDraft({ ...info.choices })}
+        onSave={() => draft && void run("save", () => saveStoreInfo(draft), "Store info saved")}
+        onDiscard={() => info && setDraft({ ...info.choices })}
       />
 
-      {confirmFirst && (
-        <s-banner tone="info" heading="Check the pre-selected policies">
-          <s-paragraph>
-            MiraQ picked your matching Shopify policies. Change any that aren't right, then save
-            so the chat starts answering from them.
-          </s-paragraph>
-          <s-button
-            slot="secondary-actions"
-            loading={busy === "save"}
-            disabled={busy !== null}
-            onClick={() => void run("save", () => saveStoreInfo(draft), "Store info saved")}
-          >
-            Save picks
-          </s-button>
-        </s-banner>
-      )}
-
-      <s-section>
-        <s-stack gap="base">
-          <StoreInfoFields
-            info={info}
-            draft={draft}
-            onChange={(kind, value) => setDraft((d) => (d ? { ...d, [kind]: value } : d))}
-          />
-          <s-text color="subdued">
-            One policy or page can cover several items, e.g. a single "Shipping & Returns" page.
-          </s-text>
-        </s-stack>
-      </s-section>
-
-      <s-section>
-        <s-stack direction="inline" gap="base" alignItems="center" justifyContent="space-between">
-          <s-stack gap="small-100">
-            <s-text type="strong">Keep answers up to date</s-text>
-            <s-text color="subdued">
-              {info.checked_at
-                ? `Last refreshed ${when.format(new Date(info.checked_at))}. MiraQ also checks once a day.`
-                : "MiraQ checks your policies and pages once a day."}
-            </s-text>
-          </s-stack>
+      <div className="mq-card-head">
+        <div>
+          <h2 id="mq-store-info">Store info</h2>
+          <p>
+            The policy or page MiraQ quotes, with a link, for each topic. If nothing is picked, the chat says it
+            doesn't have that information.
+          </p>
+        </div>
+        {info && (
           <s-button
             icon="refresh"
             loading={busy === "refresh"}
@@ -154,8 +90,63 @@ export default function StoreInfoSection() {
           >
             Refresh now
           </s-button>
-        </s-stack>
-      </s-section>
-    </>
+        )}
+      </div>
+
+      {state.kind === "loading" && <div className="mq-skeleton mq-skeleton-card" role="status" aria-label="Loading" />}
+      {state.kind === "error" && (
+        <div className="mq-card-body">
+          <s-banner tone="critical" heading="Store info couldn't load">
+            <s-paragraph>{state.message}</s-paragraph>
+            <s-button slot="secondary-actions" onClick={() => void load()}>
+              Try again
+            </s-button>
+          </s-banner>
+        </div>
+      )}
+      {state.kind === "ok" && state.info.needs_permission && (
+        <div className="mq-card-body">
+          <s-banner tone="warning" heading="Approve MiraQ's updated permissions">
+            <s-paragraph>
+              MiraQ needs permission to read your store's policies and pages to answer shipping, returns and FAQ
+              questions. Reload this page and approve the update Shopify shows you.
+            </s-paragraph>
+          </s-banner>
+        </div>
+      )}
+
+      {info && draft && (
+        <>
+          {!info.saved && !dirty && (
+            <div className="mq-strip mq-strip-info">
+              <b>Check the pre-selected policies</b>
+              <span>Change any that aren't right, then save so the chat starts answering from them.</span>
+              <s-button
+                loading={busy === "save"}
+                disabled={busy !== null}
+                onClick={() => void run("save", () => saveStoreInfo(draft), "Store info saved")}
+              >
+                Save picks
+              </s-button>
+            </div>
+          )}
+          <div className="mq-card-body">
+            <div className="mq-fields">
+              <StoreInfoFields
+                info={info}
+                draft={draft}
+                onChange={(kind, value) => setDraft((d) => (d ? { ...d, [kind]: value } : d))}
+              />
+            </div>
+            <p>One policy or page can cover several topics, e.g. a single "Shipping & Returns" page.</p>
+          </div>
+          <div className="mq-card-foot">
+            {info.checked_at
+              ? `Last refreshed ${when.format(new Date(info.checked_at))}. MiraQ also checks once a day.`
+              : "MiraQ checks your policies and pages once a day."}
+          </div>
+        </>
+      )}
+    </section>
   );
 }

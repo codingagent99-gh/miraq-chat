@@ -762,6 +762,107 @@
   border-top: 1px solid var(--mq-line);
 }
 
+/* ── channels and knowledge ── */
+
+.mq-group {
+  display: grid;
+  gap: 12px;
+}
+.mq-group + .mq-group {
+  margin-top: 8px;
+}
+.mq .mq-group > h2 {
+  font-size: 14px;
+  line-height: 20px;
+}
+.mq-channel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px;
+}
+.mq-channel > div {
+  flex: 1;
+  min-width: 0;
+}
+.mq-channel p {
+  color: var(--mq-muted);
+}
+.mq-channel-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+}
+.mq-channel > ul {
+  flex-basis: 100%;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 6px 20px;
+  margin-top: 2px;
+  padding-top: 12px;
+  border-top: 1px solid var(--mq-line);
+}
+.mq-channel li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mq-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  padding: 16px 20px;
+}
+.mq-card-head > div {
+  flex: 1 1 260px;
+}
+.mq .mq-card-head h2 {
+  font-size: 14px;
+  line-height: 20px;
+}
+.mq-card-head p,
+.mq-card-body > p {
+  color: var(--mq-muted);
+}
+.mq-card-body {
+  display: grid;
+  gap: 14px;
+  padding: 16px 20px 20px;
+  border-top: 1px solid var(--mq-line);
+}
+.mq-card-body .mq-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
+}
+.mq-card-foot {
+  padding: 11px 20px;
+  border-top: 1px solid var(--mq-line);
+  background: #fafafa;
+  color: var(--mq-muted);
+}
+.mq-upload {
+  background: #fafbfc;
+  border-bottom: 1px solid var(--mq-line);
+}
+.mq-actions {
+  display: flex;
+  gap: 8px;
+}
+.mq-skeleton-card {
+  height: 170px;
+  margin: 0 20px 20px;
+  border-radius: 8px;
+}
+.mq-strip-info {
+  background: #eaf4ff;
+}
+.mq-strip-info > span {
+  flex: 1 1 260px;
+}
+
 /* ── the drawing of the chat ── */
 
 .mq-preview-bar {
