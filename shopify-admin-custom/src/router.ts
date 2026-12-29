@@ -81,10 +81,11 @@ for (const method of ["pushState", "replaceState"] as const) {
 }
 window.addEventListener("popstate", () => window.dispatchEvent(new Event(CHANGE)));
 
-/** Go to an in-app path. Asks about unsaved changes first (save bar). */
-export async function navigate(path: string): Promise<void> {
+/** Go to an in-app path. Asks about unsaved changes first (save bar).
+ *  hash: "#<conversation id>" opens that chat (ConversationsSection). */
+export async function navigate(path: string, hash = ""): Promise<void> {
   if (typeof shopify !== "undefined") await shopify.saveBar.leaveConfirmation();
-  window.history.pushState(null, "", href(path));
+  window.history.pushState(null, "", href(path) + hash);
   window.scrollTo(0, 0);
 }
 
@@ -107,7 +108,7 @@ document.addEventListener(
       if (url.pathname !== BASE && !url.pathname.startsWith(BASE + "/")) return;
       event.preventDefault();
       const path = url.pathname.slice(BASE.length).replace(/\/+$/, "") || "/";
-      void navigate(path);
+      void navigate(path, url.hash);
       return;
     }
   },

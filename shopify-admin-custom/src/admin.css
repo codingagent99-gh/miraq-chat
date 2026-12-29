@@ -469,6 +469,171 @@
   color: var(--mq-muted);
 }
 
+/* ── conversations ── */
+
+.mq-chats > p {
+  margin-bottom: 12px;
+  color: var(--mq-muted);
+}
+.mq-panes {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.mq-list,
+.mq-chat {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.mq-chat {
+  border-left: 1px solid #e3e3e3;
+}
+.mq-pane-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 64px;
+  padding: 0 16px;
+  border-bottom: 1px solid #e3e3e3;
+}
+.mq-chat .mq-pane-head {
+  padding: 0 20px;
+}
+.mq .mq-pane-head h2 {
+  font-size: 14px;
+  line-height: 20px;
+}
+.mq-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* Reaching the end doesn't start scrolling the page behind. */
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: #c4c4c4 transparent;
+}
+.mq-scroll:focus-visible {
+  outline: 2px solid #005bd3;
+  outline-offset: -2px;
+}
+.mq-empty > p {
+  margin-bottom: 12px;
+}
+.mq-skeleton-rows {
+  height: 300px;
+  margin: 16px;
+}
+.mq-chat-row {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: 12px 16px 12px 13px;
+  border: 0;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid var(--mq-line);
+  background: none;
+  text-align: left;
+}
+.mq-chat-row:hover {
+  background: #f7f7f7;
+}
+.mq-chat-row[aria-current="true"] {
+  border-left-color: var(--mq-accent);
+  background: #f1f1f1;
+}
+.mq-chat-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mq-chat-row > :first-child {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mq-chat-row time,
+.mq-chat-row > :last-child {
+  font-size: 12px;
+  color: var(--mq-muted);
+}
+.mq-more {
+  padding: 14px 16px;
+  text-align: center;
+}
+.mq-more > p {
+  margin-bottom: 8px;
+  color: var(--mq-muted);
+}
+.mq-more button,
+.mq-back {
+  min-height: 34px;
+  padding: 0 14px;
+  border: 1px solid #cfcfcf;
+  border-radius: 8px;
+  background: #fff;
+  font-weight: 600;
+}
+.mq-more button {
+  width: 100%;
+}
+.mq-more button[aria-disabled="true"] {
+  color: #6b6b6b;
+  cursor: default;
+}
+.mq-back {
+  display: none;
+}
+.mq-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px 20px 22px;
+}
+.mq-day {
+  align-self: center;
+  font-size: 12px;
+  color: var(--mq-muted);
+}
+.mq-message {
+  align-self: flex-start;
+  display: grid;
+  gap: 4px;
+  max-width: 78%;
+}
+.mq-message > div {
+  justify-self: start;
+  padding: 9px 13px;
+  border-radius: 12px;
+  background: #f1f1f1;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.mq-message a {
+  color: #005bd3;
+  text-decoration: underline;
+}
+.mq-message small {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--mq-muted);
+}
+.mq-message-shopper {
+  align-self: flex-end;
+}
+.mq-message-shopper > div {
+  justify-self: end;
+  background: var(--mq-accent);
+  color: #fff;
+}
+.mq-message-shopper small {
+  text-align: right;
+}
+
 /* ── new store ── */
 
 .mq-new {
@@ -728,6 +893,24 @@
   }
   .mq-step-body {
     padding-left: 20px;
+  }
+  .mq-panes {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* Both stay laid out in the same place, so each keeps its scroll position. */
+  .mq-list,
+  .mq-chat {
+    grid-area: 1 / 1;
+  }
+  .mq-panes[data-view="list"] .mq-chat,
+  .mq-panes[data-view="chat"] .mq-list {
+    visibility: hidden;
+  }
+  .mq-chat {
+    border-left: 0;
+  }
+  .mq-back {
+    display: block;
   }
 }
 @media (prefers-reduced-motion: reduce) {

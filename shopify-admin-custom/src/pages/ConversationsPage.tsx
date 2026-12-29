@@ -6,10 +6,7 @@ import ConversationsSection from "../sections/ConversationsSection";
 export default function ConversationsPage({ status }: { status: Status }) {
   return (
     <AppPage heading="Conversations" shop={status.shop}>
-      <s-text color="subdued">
-        Chats shoppers had with MiraQ on your store. Conversations are deleted after 30 days.
-      </s-text>
-      <ConversationsSection shop={status.shop} />
+      <ConversationsSection status={status} />
     </AppPage>
   );
 }

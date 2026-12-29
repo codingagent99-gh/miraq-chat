@@ -5,6 +5,7 @@ import { PATHS, href } from "../router";
 import { CHANNEL_LABELS, channelsInUse } from "../status";
 import LineChart from "../components/LineChart";
 import Segmented from "../components/Segmented";
+import { ago } from "../time";
 
 const TOPIC_LABELS: Record<Topic, string> = {
   products: "Finding products",
@@ -32,16 +33,6 @@ interface Props {
 }
 
 const share = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
-
-function ago(iso: string): string {
-  const at = new Date(iso);
-  const minutes = Math.floor((Date.now() - at.getTime()) / 60000);
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
-  return new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" }).format(at);
-}
 
 /** Home's numbers: chats over time, what they were about, and the latest ones. */
 export default function OverviewSection(props: Props) {
@@ -186,7 +177,7 @@ function Recent({ channel }: { channel: Channel | null }) {
       {state.kind === "ok" && state.rows.length === 0 && <div className="mq-empty">No conversations yet.</div>}
       {state.kind === "ok" &&
         state.rows.map((c) => (
-          <a key={c.id} href={href(PATHS.conversations)}>
+          <a key={c.id} href={`${href(PATHS.conversations)}#${c.id}`}>
             <span className="mq-live-text">
               <span className="mq-recent-question">{c.first_question || "—"}</span>
               <span>
