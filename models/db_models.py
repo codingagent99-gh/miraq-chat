@@ -22,7 +22,7 @@ from flask_sqlalchemy.session import Session as FSASession
 from customer_crypto import EncryptedID, EncryptedJSON, EncryptedText
 
 _CONTROL_PLANE_TABLES = frozenset({"tenants", "shopify_tokens", "channel_connections", "shopify_apps",
-                                   "instagram_connect_attempts", "customer_data_encryption"})
+                                   "customer_data_encryption"})
 
 def _targets_control_plane(mapper) -> bool:
     """True if this ORM operation is for a control-plane model"""
@@ -79,6 +79,10 @@ class Conversation(db.Model):
 
     id = db.Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     customer_id = db.Column(EncryptedID, nullable=True, index=True)
+    # Where the shopper chats: "website", "instagram" or "whatsapp" (routes/chat.py).
+    # Added to existing stores' databases by models/db_engine_registry.py; NULL
+    # on an older Instagram/WhatsApp chat until its next message.
+    channel = db.Column(db.String(20), nullable=True)
 
     flow_state = db.Column(db.String(50), nullable=False, default="idle")
     # Read in Python only: nothing may query inside it in SQL (encrypted).
