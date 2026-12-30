@@ -1,5 +1,6 @@
 import { API_ROOT } from "./router";
 import type {
+  Channel,
   ConversationPage,
   DocumentUploaded,
   DocumentsList,
@@ -12,6 +13,8 @@ import type {
   RepliesCsvCheck,
   ChannelAdmin,
   InstagramSettings,
+  Overview,
+  OverviewDays,
   WhatsAppSettings,
   Status,
   Transcript,
@@ -100,10 +103,18 @@ export const startWhatsApp = () =>
   call<{ connect_url: string }>("admin/whatsapp/start", "POST");
 
 /** One page of recent conversations; `before` is the cursor of the last row shown. */
-export const fetchConversations = (before?: string) => {
-  const q = new URLSearchParams({ limit: "25" });
+export const fetchConversations = (before?: string, channel?: Channel | null, limit = 25) => {
+  const q = new URLSearchParams({ limit: String(limit) });
   if (before) q.set("before", before);
+  if (channel) q.set("channel", channel);
   return call<ConversationPage>(`admin/conversations?${q.toString()}`, "GET");
+};
+
+/** The Home page's numbers; channel null: all channels. */
+export const fetchOverview = (days: OverviewDays, channel: Channel | null) => {
+  const q = new URLSearchParams({ days: String(days) });
+  if (channel) q.set("channel", channel);
+  return call<Overview>(`admin/overview?${q.toString()}`, "GET");
 };
 
 export const fetchTranscript = (id: string) =>

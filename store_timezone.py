@@ -57,9 +57,10 @@ def remember(tenant, value) -> bool:
     value = str(value or "").strip()
     if not zone(value):
         return False
-    features = dict(getattr(tenant, "features", None) or {})
-    if features.get(FEATURE_KEY) == value:
+    if (getattr(tenant, "features", None) or {}).get(FEATURE_KEY) == value:
         return False
+    import tenant_features
+    features = tenant_features.current(tenant)
     features[FEATURE_KEY] = value
     tenant.features = features  # reassign: plain JSONB has no in-place change tracking
     return True

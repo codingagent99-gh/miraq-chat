@@ -334,12 +334,13 @@ def persist_profile(tenant_id: str, name: str, *, app=None, source: str = "runti
 
     def _write():
         from models import db, Tenant
+        import tenant_features
         with app.app_context():
             try:
                 tenant = Tenant.query.get(uuid.UUID(str(tenant_id)))
                 if tenant is None:
                     return
-                feats = dict(tenant.features or {})
+                feats = tenant_features.current(tenant)
                 if feats.get("http_profile_pinned"):
                     return
                 feats["http_profile"] = name

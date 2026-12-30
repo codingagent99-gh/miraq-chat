@@ -24,6 +24,8 @@ the store and the app:
                                                 in a pop-up
     POST /shopify/admin/whatsapp/settings       the "text only" switch
     POST /shopify/admin/whatsapp/disconnect     remove the WhatsApp number
+    GET  /shopify/admin/overview                the Home page's numbers
+                                                (admin_overview.py)
     GET  /shopify/admin/conversations           recent shopper chats (read-only)
     GET  /shopify/admin/conversations/<id>      one chat's transcript
     GET  /shopify/admin/support                 human support (WhatsApp) settings
@@ -97,6 +99,7 @@ from flask import Blueprint, abort, jsonify, make_response, request, send_from_d
 from sqlalchemy import and_, func, or_, text
 from sqlalchemy.exc import SQLAlchemyError
 
+import admin_overview
 from app_config import SHOPIFY_API_VERSION
 from chat_logger import get_logger
 from models import db, Conversation, Message, Tenant
@@ -444,6 +447,7 @@ def _widget_state(shop: str) -> str:
 
 
 def _status_payload(shop: str, app):
+    from store_docs.shopify_fetch import saved_choices
     tenant = Tenant.query.filter_by(shopify_domain=shop).first()
     return {
         "shop": shop,
@@ -457,8 +461,10 @@ def _status_payload(shop: str, app):
         # (.../start below); the page asks for the status again when it closes.
         "instagram": instagram_connect.status(tenant),
         "whatsapp": whatsapp_connect.status(tenant),
+        # "saved": the merchant has checked and saved Store Info (a setup step on Home).
         "store_docs": {"available": _store_docs_offered(shop) and tenant is not None
-                       and tenant.status != "archived"},
+                       and tenant.status != "archived",
+                       "saved": tenant is not None and saved_choices(tenant) is not None},
         "handoff": {"available": _handoff_offered(shop) and tenant is not None
                     and tenant.status != "archived"},
         "support": {k: v for k, v in _SUPPORT.items() if v},
@@ -675,6 +681,14 @@ def _decode_cursor(raw: str):
         return None
 
 
+def _channel_arg():
+    """(channel, None) from ?channel= (None: all channels), or (None, error response)."""
+    raw = (request.args.get("channel") or "").strip().lower()
+    if raw and raw not in admin_overview.CHANNELS:
+        return None, (jsonify({"error": "invalid channel"}), 400)
+    return raw or None, None
+
+
 def _page_size(raw) -> int:
     try:
         n = int(raw)
@@ -683,13 +697,16 @@ def _page_size(raw) -> int:
     return max(1, min(n, _CONV_PAGE_MAX))
 
 
-def _list_conversations(cursor, limit: int):
+def _list_conversations(cursor, limit: int, channel=None):
     """
     One page of conversations, most recent activity first, plus has_more.
+    channel: only that channel's chats.
     Only conversations where the shopper actually asked something. Must run
     after _bind_store_db.
     """
     q = Conversation.query.filter(Conversation.messages.any(Message.role == "user"))
+    if channel:
+        q = q.filter(Conversation.channel == channel)
     if cursor is not None:
         at, conv_id = cursor
         q = q.filter(or_(
@@ -733,6 +750,7 @@ def _list_conversations(cursor, limit: int):
             "started_at": _iso(c.created_at),
             "last_active_at": _iso(c.updated_at),
             "customer_id": c.customer_id or None,
+            "channel": c.channel,
             "message_count": int(counts.get(c.id, 0)),
             "first_question": _preview(firsts.get(c.id, "")),
             "cursor": _encode_cursor(c),
@@ -742,18 +760,19 @@ def _list_conversations(cursor, limit: int):
 
 
 def _transcript(conv_id):
-    """The conversation and its messages, or None. Must run after _bind_store_db."""
+    """The conversation and its messages (the latest _TRANSCRIPT_MAX_MESSAGES,
+    oldest first), or None. Must run after _bind_store_db."""
     conv = db.session.get(Conversation, conv_id)
     if conv is None:
         return None
     msgs = (Message.query
             .filter(Message.conversation_id == conv.id)
-            .order_by(Message.created_at, Message.id)
+            .order_by(Message.created_at.desc(), Message.id.desc())
             .limit(_TRANSCRIPT_MAX_MESSAGES + 1)
             .all())
     truncated = len(msgs) > _TRANSCRIPT_MAX_MESSAGES
     out = []
-    for msg in msgs[:_TRANSCRIPT_MAX_MESSAGES]:
+    for msg in reversed(msgs[:_TRANSCRIPT_MAX_MESSAGES]):
         meta = msg.metadata_json if isinstance(msg.metadata_json, dict) else {}
         products = meta.get("products")
         out.append({
@@ -767,6 +786,7 @@ def _transcript(conv_id):
         "id": str(conv.id),
         "started_at": _iso(conv.created_at),
         "customer_id": conv.customer_id or None,
+        "channel": conv.channel,
         "messages": out,
         "truncated": truncated,
     }
@@ -774,7 +794,7 @@ def _transcript(conv_id):
 
 @shopify_admin_bp.route("/shopify/admin/conversations", methods=["GET"])
 def admin_conversations():
-    """?before=<cursor of the last row shown>&limit=<1..50>"""
+    """?before=<cursor of the last row shown>&limit=<1..50>&channel=<website|instagram|whatsapp>"""
     shop, _app, token = _session()
     if shop is None:
         return token
@@ -783,6 +803,9 @@ def admin_conversations():
     cursor = _decode_cursor(raw_before) if raw_before else None
     if raw_before and cursor is None:
         return jsonify({"error": "invalid cursor"}), 400
+    channel, error = _channel_arg()
+    if error:
+        return error
 
     tenant, error = _bind_store_db(shop)
     if error:
@@ -791,7 +814,7 @@ def admin_conversations():
         return jsonify({"conversations": [], "has_more": False}), 200
 
     try:
-        rows, has_more = _list_conversations(cursor, _page_size(request.args.get("limit")))
+        rows, has_more = _list_conversations(cursor, _page_size(request.args.get("limit")), channel)
     except SQLAlchemyError as e:
         return _query_failed(shop, tenant, e, (jsonify({"conversations": [], "has_more": False}), 200))
     resp = jsonify({"conversations": rows, "has_more": has_more})
@@ -815,6 +838,41 @@ def admin_conversation(conversation_id):
     if found is None:
         return jsonify({"error": "conversation not found"}), 404
     resp = jsonify(found)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp, 200
+
+
+@shopify_admin_bp.route("/shopify/admin/overview", methods=["GET"])
+def admin_overview_numbers():
+    """?days=<7|30>&channel=<website|instagram|whatsapp>"""
+    shop, _app, token = _session()
+    if shop is None:
+        return token
+    channel, error = _channel_arg()
+    if error:
+        return error
+    raw_days = request.args.get("days") or "30"
+    if raw_days not in ("7", "30"):
+        return jsonify({"error": "invalid days"}), 400
+    days = int(raw_days)
+
+    # The days are the store's own, so learn its time zone before binding.
+    tenant, error = _replies_tenant(shop)
+    if error:
+        return error
+    bound, error = _bind_store_db(shop)
+    if error:
+        return error
+    try:
+        numbers = (admin_overview.numbers(tenant, days, channel) if bound is not None
+                   else admin_overview.no_numbers(tenant, days))
+    except SQLAlchemyError as e:
+        failed = _query_failed(shop, tenant, e, None)
+        if failed is not None:
+            return failed
+        numbers = admin_overview.no_numbers(tenant, days)
+    resp = jsonify({"days": days, "channel": channel, **numbers,
+                    "knowledge": admin_overview.knowledge(tenant)})
     resp.headers["Cache-Control"] = "no-store"
     return resp, 200
 

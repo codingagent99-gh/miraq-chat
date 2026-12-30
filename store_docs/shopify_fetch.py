@@ -149,7 +149,8 @@ def valid_choice(value: str) -> bool:
 
 def save_choices(tenant, choices: Dict[str, str]) -> None:
     from models import db
-    features = dict(tenant.features or {})
+    import tenant_features
+    features = tenant_features.current(tenant)
     features[CHOICES_KEY] = {k: choices.get(k, "") for k in KINDS}
     tenant.features = features
     db.session.commit()

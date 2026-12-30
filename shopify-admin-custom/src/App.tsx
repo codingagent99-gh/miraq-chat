@@ -44,10 +44,10 @@ function AppNav({ knowledge }: { knowledge: boolean }) {
       <s-link href={navHref(PATHS.home)} {...{ rel: "home" }}>
         Home
       </s-link>
+      <s-link href={navHref(PATHS.conversations)}>Conversations</s-link>
       <s-link href={navHref(PATHS.channels)}>Channels</s-link>
       {knowledge && <s-link href={navHref(PATHS.knowledge)}>Knowledge</s-link>}
       <s-link href={navHref(PATHS["bot-replies"])}>Reply text</s-link>
-      <s-link href={navHref(PATHS.conversations)}>Conversations</s-link>
       <s-link href={navHref(PATHS.settings)}>Settings</s-link>
     </s-app-nav>
   );
@@ -193,7 +193,7 @@ export default function App() {
   let page;
   switch (route.page) {
     case "home":
-      page = <HomePage status={status} working={working} onRetry={onRetry} />;
+      page = <HomePage status={status} working={working} onRetry={onRetry} onRefresh={refresh} />;
       break;
     case "channels":
       page = <ChannelsPage status={status} />;

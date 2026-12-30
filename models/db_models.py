@@ -79,6 +79,10 @@ class Conversation(db.Model):
 
     id = db.Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     customer_id = db.Column(EncryptedID, nullable=True, index=True)
+    # Where the shopper chats: "website", "instagram" or "whatsapp" (routes/chat.py).
+    # Added to existing stores' databases by models/db_engine_registry.py; NULL
+    # on an older Instagram/WhatsApp chat until its next message.
+    channel = db.Column(db.String(20), nullable=True)
 
     flow_state = db.Column(db.String(50), nullable=False, default="idle")
     # Read in Python only: nothing may query inside it in SQL (encrypted).

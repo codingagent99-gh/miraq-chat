@@ -1,172 +1,128 @@
-import { Fragment } from "react";
-import type { Status } from "../types";
-import { PATHS, href } from "../router";
-import { type Badge, catalogBadge, instagramBadge, useSupportBadge, websiteBadge } from "../status";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { fetchOverview } from "../api";
+import type { Channel, Overview, OverviewDays, Status } from "../types";
+import { useSupportBadge } from "../status";
+import { useLoadingBar } from "../components/loading";
 import AppPage from "../components/AppPage";
-import StatusBadge from "../components/StatusBadge";
-import SetupBanner from "../sections/SetupBanner";
+import ChatPreview from "../components/ChatPreview";
+import AddAnyTime from "../sections/AddAnyTime";
+import LiveStatus from "../sections/LiveStatus";
+import OverviewSection from "../sections/OverviewSection";
+import SetupSteps from "../sections/SetupSteps";
 
 interface Props {
   status: Status;
   working: boolean;
   onRetry: () => void;
+  onRefresh: () => void;
 }
 
-interface Row {
-  icon: "chat" | "social-post" | "phone" | "catalog-product";
-  title: string;
-  text: string;
-  /** undefined while it's still being read. */
-  badge: Badge | undefined;
-  path: string;
-}
-
-/** Home: setup state, every channel's status at a glance, shortcuts. */
-export default function HomePage({ status, working, onRetry }: Props) {
+/**
+ * Home, in three states:
+ *   new store (setup left, no chats)   setup steps, what can be added, a preview
+ *   setup left, but chats exist        setup steps above the numbers
+ *   set up                             live status and the numbers
+ */
+export default function HomePage({ status, working, onRetry, onRefresh }: Props) {
   const support = useSupportBadge(status);
-  const ig = instagramBadge(status);
+  const [days, setDays] = useState<OverviewDays>(30);
+  const [channel, setChannel] = useState<Channel | null>(null);
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(true);
+  /** Has the store had any chats in the last 30 days; null until known. */
+  const [hasChats, setHasChats] = useState<boolean | null>(null);
+  const request = useRef(0);
+  const shown = useRef<[OverviewDays, Channel | null]>([30, null]);
+  useLoadingBar(loading);
 
-  const rows: Row[] = [
-    {
-      icon: "chat",
-      title: "Website chat",
-      text:
-        status.widget === "on"
-          ? "The chat button shows on every page of your store."
-          : "Turn on the chat widget so shoppers can see it.",
-      badge: websiteBadge(status),
-      path: PATHS.website,
-    },
-  ];
-  if (ig) {
-    rows.push({
-      icon: "social-post",
-      title: "Instagram",
-      text: status.instagram.available && status.instagram.connected
-        ? `Answering messages to ${status.instagram.account}.`
-        : "Let MiraQ answer your Instagram messages.",
-      badge: ig,
-      path: PATHS.instagram,
-    });
+  const load = useCallback(async (d: OverviewDays, c: Channel | null) => {
+    const id = ++request.current;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const loaded = await fetchOverview(d, c);
+      if (id !== request.current) return; // a newer choice is loading
+      setOverview(loaded);
+      if (d === 30 && c === null) setHasChats(loaded.conversations > 0);
+    } catch {
+      if (id === request.current) setFailed(true);
+    }
+    if (id === request.current) setLoading(false);
+  }, []);
+
+  // Again once the products are read: the counts are new then.
+  useEffect(() => {
+    void load(...shown.current);
+    return () => {
+      request.current += 1;
+    };
+  }, [load, status.setup]);
+
+  const change = (d: OverviewDays, c: Channel | null) => {
+    setDays(d);
+    setChannel(c);
+    shown.current = [d, c];
+    void load(d, c);
+  };
+
+  // When the theme can't be read, chats are the sign that the chat is on.
+  const chatOn = status.widget === "on" || (status.widget === "unknown" && hasChats === true);
+  const setUp = status.setup === "ready" && status.store_docs.saved && chatOn;
+  const knowledge = overview?.knowledge ?? null;
+
+  let body;
+  if (!setUp && hasChats === null && !failed) {
+    body = <div className="mq-skeleton mq-skeleton-page" role="status" aria-label="Loading" />;
+  } else {
+    const setup = !setUp && (
+      <SetupSteps
+        status={status}
+        working={working}
+        running={hasChats === true}
+        chatOn={chatOn}
+        knowledge={knowledge}
+        onRetry={onRetry}
+        onRefresh={onRefresh}
+      />
+    );
+    body =
+      !setUp && !hasChats ? (
+        <div className="mq-new">
+          <div>
+            {setup}
+            <AddAnyTime status={status} support={support} />
+          </div>
+          <ChatPreview />
+        </div>
+      ) : (
+        <>
+          {setup}
+          <LiveStatus status={status} support={support} knowledge={knowledge} />
+          <OverviewSection
+            status={status}
+            overview={overview}
+            failed={failed}
+            loading={loading}
+            days={days}
+            channel={channel}
+            onChange={change}
+            onReload={() => void load(days, channel)}
+          />
+        </>
+      );
   }
-  if (support !== null) {
-    rows.push({
-      icon: "phone",
-      title: "Human support",
-      text: "Send shoppers who ask for a person to your WhatsApp.",
-      badge: support,
-      path: PATHS.whatsapp,
-    });
-  }
-  rows.push({
-    icon: "catalog-product",
-    title: "Product catalog",
-    text:
-      status.setup === "ready"
-        ? "Your products are indexed and kept up to date."
-        : status.setup === "indexing"
-          ? "MiraQ is reading your products."
-          : "Setup didn't finish.",
-    badge: catalogBadge(status),
-    path: PATHS.settings,
-  });
 
   return (
-    <AppPage heading="Home" shop={status.shop}>
-      <SetupBanner status={status} working={working} onRetry={onRetry} />
-
-      <s-section heading="Status">
-        <s-stack gap="small-200">
-          {rows.map((row, i) => (
-            <Fragment key={row.title}>
-              {i > 0 && <s-divider />}
-              <s-clickable href={href(row.path)} padding="small-100" borderRadius="base">
-                <s-grid gridTemplateColumns="auto 1fr auto auto" gap="base" alignItems="center">
-                  <s-icon type={row.icon} />
-                  <s-stack gap="small-500">
-                    <s-text type="strong">{row.title}</s-text>
-                    <s-text color="subdued">{row.text}</s-text>
-                  </s-stack>
-                  {row.badge ? <StatusBadge badge={row.badge} /> : <s-spinner size="base" accessibilityLabel="Checking" />}
-                  <s-icon type="chevron-right" tone="neutral" />
-                </s-grid>
-              </s-clickable>
-            </Fragment>
-          ))}
-        </s-stack>
-      </s-section>
-
-      <s-query-container>
-        <s-grid
-          gridTemplateColumns={
-            status.store_docs.available
-              ? "@container (inline-size > 720px) 1fr 1fr 1fr, 1fr"
-              : "@container (inline-size > 560px) 1fr 1fr, 1fr"
-          }
-          gap="base"
-        >
-          {status.store_docs.available && (
-            <Shortcut
-              icon="book-open"
-              title="Knowledge"
-              text="Pick the policies and pages the chat answers from, and upload documents."
-              action="Manage knowledge"
-              path={PATHS.knowledge}
-            />
-          )}
-          <Shortcut
-            icon="chat-referral"
-            title="Conversations"
-            text="Read what shoppers asked and how MiraQ answered."
-            action="View conversations"
-            path={PATHS.conversations}
-          />
-          <Shortcut
-            icon="text-block"
-            title="Reply text"
-            text="Change the wording of the chat's standard messages."
-            action="Edit reply text"
-            path={PATHS["bot-replies"]}
-          />
-        </s-grid>
-      </s-query-container>
-
-      {status.support.email && (
-        <s-stack alignItems="center">
-          <s-text color="subdued">
+    <AppPage heading="MiraQ Shopper Agent" shop={status.shop}>
+      <div className="mq mq-home">
+        {body}
+        {status.support.email && (
+          <p className="mq-help">
             Need help? Email <s-link href={`mailto:${status.support.email}`}>{status.support.email}</s-link>
-          </s-text>
-        </s-stack>
-      )}
+          </p>
+        )}
+      </div>
     </AppPage>
-  );
-}
-
-function Shortcut({
-  icon,
-  title,
-  text,
-  action,
-  path,
-}: {
-  icon: "book-open" | "chat-referral" | "text-block";
-  title: string;
-  text: string;
-  action: string;
-  path: string;
-}) {
-  return (
-    <s-section>
-      <s-stack gap="base">
-        <s-stack direction="inline" gap="small-200" alignItems="center">
-          <s-icon type={icon} />
-          <s-heading>{title}</s-heading>
-        </s-stack>
-        <s-paragraph color="subdued">{text}</s-paragraph>
-        <s-stack direction="inline">
-          <s-button href={href(path)}>{action}</s-button>
-        </s-stack>
-      </s-stack>
-    </s-section>
   );
 }

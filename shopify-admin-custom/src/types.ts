@@ -75,7 +75,11 @@ export interface Status {
   instagram: InstagramStatus;
   whatsapp: WhatsAppStatus;
   /** Store Info and Documents sections: custom-distribution apps only. */
-  store_docs: { available: boolean };
+  store_docs: {
+    available: boolean;
+    /** The merchant has checked and saved Store Info. */
+    saved: boolean;
+  };
   /** Human support (WhatsApp handoff) section: custom-distribution apps only for now. */
   handoff: { available: boolean };
   support: Support;
@@ -84,12 +88,17 @@ export interface Status {
 // GET /shopify/admin/conversations and /shopify/admin/conversations/<id>
 // (routes/shopify_admin.py). Read-only; App Store requirement 5.1.5.
 
+/** Where a shopper chats. */
+export type Channel = "website" | "instagram" | "whatsapp";
+
 export interface ConversationSummary {
   id: string;
   started_at: string;
   last_active_at: string;
   /** Shopify customer id of a signed-in shopper; null for guests. */
   customer_id: string | null;
+  /** null on an older Instagram/WhatsApp chat until its next message. */
+  channel: Channel | null;
   message_count: number;
   /** The shopper's first message, shortened. */
   first_question: string;
@@ -114,9 +123,44 @@ export interface Transcript {
   id: string;
   started_at: string;
   customer_id: string | null;
+  channel: Channel | null;
   messages: TranscriptMessage[];
   /** More messages than the backend returns for one conversation. */
   truncated: boolean;
+}
+
+// GET /shopify/admin/overview (admin_overview.py).
+
+export type Topic =
+  | "products"
+  | "product_details"
+  | "orders"
+  | "cart"
+  | "discounts"
+  | "policies"
+  | "person";
+
+export type OverviewDays = 7 | 30;
+
+export interface Overview {
+  days: OverviewDays;
+  channel: Channel | null;
+  conversations: number;
+  replies: number;
+  /** Conversations where the shopper asked for a person. */
+  asked_for_person: number;
+  /** One per day, oldest first; the days are the store's own ("2026-12-29"). */
+  per_day: { date: string; conversations: number }[];
+  /** The most asked about, most first, in conversations. */
+  topics: { topic: Topic; conversations: number }[];
+  /** What the chat answers from; null where it couldn't be read. */
+  knowledge: {
+    products: number | null;
+    products_updated_at: string | null;
+    policies: number | null;
+    pages: number | null;
+    documents: number | null;
+  };
 }
 
 // GET/POST /shopify/admin/store-info (routes/shopify_admin.py,

@@ -62,7 +62,8 @@ def is_store_docs_stale(tenant) -> bool:
 
 def _mark_checked(tenant, kinds: List[str]) -> None:
     from models import db
-    features = dict(tenant.features or {})
+    import tenant_features
+    features = tenant_features.current(tenant)
     features[FEATURE_KEY] = {"checked_at": datetime.now(timezone.utc).isoformat(), "kinds": kinds}
     tenant.features = features
     db.session.commit()

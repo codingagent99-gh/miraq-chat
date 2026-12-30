@@ -2183,6 +2183,11 @@ def chat():
             conversation.customer_id = ident.customer_id or None
         db.session.commit()
 
+    # Where this chat takes place, for the admin's channel filter.
+    chat_channel = ident.channel or "website"
+    if conversation.channel != chat_channel:
+        conversation.channel = chat_channel
+
     customer_id  = conversation.customer_id
     user_context = conversation.context_data or {}
     # A conversation swapped for a fresh one above is new and idle: no-op.

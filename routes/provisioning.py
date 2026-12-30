@@ -28,6 +28,7 @@ from flask import Blueprint, request, jsonify, current_app
 
 from chat_logger import get_logger
 import site_key
+import tenant_features
 from url_guard import check_store_url
 from models import db, Tenant
 from license_verifier import verify_license_payload, LicenseVerificationError
@@ -486,6 +487,9 @@ def _select_http_profile(tenant, tenant_registry, app) -> None:
     )
 
     if result.chosen:
+        # Read again: the probe takes a while, and the plugin's channel-sign-in
+        # report may have been saved meanwhile.
+        features = tenant_features.current(tenant)
         if features.get("http_profile") != result.chosen:
             features["http_profile"] = result.chosen
             features["http_profile_source"] = "probe"
