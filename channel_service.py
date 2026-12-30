@@ -13,6 +13,12 @@ Each channel has its own service URL. Both can point at the same service.
 
 Every call is a JSON POST with the header X-MiraQ-Channel-Key: <CHANNEL_API_KEY>.
 
+  POST {base}/internal/licenses/sync
+      {"licenses": [{"license_id", "is_active": true}]}
+      -> 200 {"success": true}
+      Sent for the one store just before connect/start: the service refuses to
+      save a connection for a licence it doesn't know.
+
   POST {base}/internal/connect/start
       {"channel", "license_id", "return_url"}
       -> 200 {"connect_url"}
@@ -89,6 +95,12 @@ def _post(channel: str, path: str, body: dict):
 def start_connect(tenant, channel: str) -> str:
     """The link that starts the merchant's login, or "" when the service didn't
     give one. Only call it for a request proven to come from the store's admin."""
+    synced = _post(channel, "/internal/licenses/sync", {
+        "licenses": [{"license_id": tenant.license_id, "is_active": True}],
+    })
+    if (synced or {}).get("success") is not True:
+        logger.error(f"channel service: licence not synced | {channel} tenant={tenant.tenant_id}")
+        return ""
     data = _post(channel, "/internal/connect/start", {
         "channel": channel,
         "license_id": tenant.license_id,
