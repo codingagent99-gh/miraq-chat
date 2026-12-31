@@ -21,6 +21,12 @@ CHANNEL SETTINGS
         text_only on     -> a message with no letters or digits is skipped "no_text"
                             (off by default: emoji-only messages are answered)
 
+CONFIDENCE
+    A reply carries "confidence": 0 to 1, how sure MiraQ is that it understood
+    the customer (not whether the answer is right). null, or no such field,
+    means it doesn't apply and the reply is always sent: order questions, sign-in,
+    transfers to a person, store admin messages, limits and errors.
+
 TENANT RESOLUTION
     Both paths are exempt from store_registry's X-MiraQ-License-Id resolution.
     /chat/channel resolves the store from the account the customer messaged:
@@ -78,6 +84,7 @@ from channels import RENDERERS, SUPPORTED_CHANNELS, decode_reply_id
 from channels import cart as cart_mod
 from channels.common import build_turn
 from chat_logger import get_logger
+from conversation_flow import FlowState, is_order_flow
 from models import db, ChannelConnection, Conversation, Message, Tenant
 from store_registry import bind_tenant_db, get_tenant_registry
 from identity import CHANNEL_ENVIRON_KEY
@@ -249,6 +256,21 @@ def _sync_cart(session_id: uuid.UUID, actions, platform: str = "shopify"):
 _IN_CHAT_HANDOFF_CHANNELS = {"instagram": "Instagram"}
 # metadata.handoff for a handoff request; "resumed" is the "Continue here" chip.
 _HANDOFF_REQUEST_STATES = frozenset({"whatsapp", "unavailable"})
+
+
+def _confidence(data: dict):
+    """The reply's confidence, or None when it doesn't apply (CONFIDENCE above)."""
+    value = (data.get("metadata") or {}).get("confidence")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if data.get("intent") == "human_handoff":
+        return None
+    try:
+        if is_order_flow(FlowState(data.get("flow_state"))):
+            return None   # the bot is waiting for an answer about an order
+    except ValueError:
+        pass
+    return round(float(value), 2)
 
 
 def _is_handoff_request(data: dict) -> bool:
@@ -534,18 +556,23 @@ def _channel_chat():
     if channel in _IN_CHAT_HANDOFF_CHANNELS and status < 400 and _is_handoff_request(data):
         data = _in_chat_handoff(data, channel, connection, tenant)
 
+    confidence = _confidence(data)
+
     # First message after signing in: confirm who they're signed in as, once.
     if link is not None and link.notice_pending and status < 400:
         notice = reply_text("signin.signed_in_channel", email=link.email_display or 'your account')
         data["bot_message"] = f"{notice}\n\n{data.get('bot_message') or ''}".strip()
         link.notice_pending = False
+        confidence = None   # this reply also carries the sign-in notice
         db.session.commit()
 
     # ── Non-turn failures from /chat ──
     if status == 429:
         data = {"bot_message": reply_text("limits.daily_limit_channel"), "intent": "daily_limit_reached"}
+        confidence = None
     elif not data.get("bot_message") and status >= 400:
         data = {"bot_message": reply_text("general.error_channel"), "intent": "error"}
+        confidence = None
 
     _bind_resident_loader(tenant)
     store_url = _store_url(tenant)
@@ -568,7 +595,7 @@ def _channel_chat():
     logger.info(
         f"POST /chat/channel | tenant={tenant.tenant_id} | {channel}:{account_id} | "
         f"session={session_id} | status={status} | intent={data.get('intent')} | "
-        f"messages={len(messages)} | {elapsed}ms"
+        f"confidence={confidence} | messages={len(messages)} | {elapsed}ms"
     )
 
     return jsonify({
@@ -577,6 +604,7 @@ def _channel_chat():
         "user_id":    user_id,
         "session_id": str(session_id),
         "intent":     data.get("intent", ""),
+        "confidence": confidence,
         "messages":   messages,
     }), status
 

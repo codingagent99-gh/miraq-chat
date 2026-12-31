@@ -32,6 +32,7 @@ from app_config import (
     LLM_COST_PER_1K_OUTPUT,
 )
 from models import Intent
+from handlers.small_talk import REPLIES as SMALL_TALK_REPLIES
 
 logger = get_logger("miraq_chat")
 
@@ -217,6 +218,7 @@ def _build_system_prompt(
     session_history: Optional[List[Dict]] = None,
     trigger_reason: str = "unknown_intent",
     missing_entity_hint: Optional[str] = None,
+    possible_typos: Optional[Dict[str, str]] = None,
 ) -> str:
     """
     Construct a lean intent-only system prompt.
@@ -269,17 +271,29 @@ the conversation, you must return "conversational" with a targeted question inst
         ambiguity_guidance = """**Why you were called**: the local classifier could not determine any
 relevant intent for this message — it may be off-topic, small talk, or otherwise unrelated to
 shopping or order support. If you can confidently identify a relevant intent anyway, return
-"intent_resolved". Otherwise return "conversational" with a brief, friendly bot_message
-acknowledging you're not sure how to help with that specific message, in the context of a store
-chatbot.
+"intent_resolved" (a greeting is the intent "greeting"). Otherwise return "conversational" with
+the "message_type" that fits. Do not write a reply; the application has a fixed one for each type:
+- "wellbeing": asks how you are
+- "about_bot": asks who you are or what you can do
+- "thanks": only thanks you
+- "goodbye": only says goodbye
+- "small_talk": other friendly chat that asks for nothing ("ok", "nice", "haha")
+- "not_for_bot": clear, but nothing a store's product and order chatbot can do, such as a meeting
+  or call, a job, a sales offer, a general question, or a message meant for a person they were
+  already talking to
+- "unclear": might be about products or orders, but you can't tell what they want
 
 "Unknown" is a legitimate answer and is often the correct one — you are not required to find an
 intent. In particular, a message that only MODIFIES something without naming what it modifies
 carries no intent to find: a bare time period ("this quarter", "last week"), a bare quantifier
 ("all of them"), a bare attribute ("the blue one") with nothing in the history it could attach to.
-Do not guess a subject for these. Return "conversational" and ask what they'd like for that
-period / which item they mean. Resolving such a fragment to a browsing or order intent produces a
+Do not guess a subject for these. Return "conversational" with "unclear". Resolving such a fragment to a browsing or order intent produces a
 confident answer to a question the user never asked, which is worse than admitting uncertainty."""
+
+    if trigger_reason in ("low_confidence", "missing_entities"):
+        reply_field = '"bot_message": "..."'
+    else:
+        reply_field = '"message_type": "unclear"'
 
     prompt = f"""You are an intent classifier for an online store's chatbot.
 
@@ -316,10 +330,21 @@ If the user's intent is genuinely unclear even with context, return:
   "intent": "unknown",
   "confidence": 0.0,
   "fallback_type": "conversational",
-  "bot_message": "..."
+  {reply_field}
 }}
 
 Return ONLY valid JSON. No markdown, no explanation, just the JSON object."""
+
+    if possible_typos:
+        lines = "\n".join(f'- "{word}" may mean "{meant}"' for word, meant in possible_typos.items())
+        prompt += f"""
+
+**Possible typos** in the message:
+{lines}
+Each could instead be a person's name or a word that is meant as written. Decide from the whole
+message. If it is a typo, read the message with the corrected word when you pick the intent.
+Add one more field to your JSON, "typos": the words from this list that really are typos, as
+written in the message, or [] if none are."""
 
     return prompt
 
@@ -585,7 +610,8 @@ def llm_fallback(
     store_loader,
     session_history: Optional[List[Dict]] = None,
     entities_summary: Optional[Dict] = None,
-    missing_entity_hint: Optional[str] = None
+    missing_entity_hint: Optional[str] = None,
+    possible_typos: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
     LLM fallback when classifier fails (UNKNOWN intent, low confidence, or missing entities).
@@ -602,10 +628,12 @@ def llm_fallback(
         store_loader: StoreLoader instance (kept for backward compatibility, not used for prompts)
         session_history: Last few messages for context (optional)
         entities_summary: Compact dict of non-None entities from classifier (optional)
+        possible_typos: {word in the message: what it may mean}, for the LLM to judge (optional)
 
     Returns:
         Dict with:
             - success: bool
+            - typos: list of the possible_typos it confirmed, None if it didn't say
             - fallback_type: str (intent_resolved, conversational)
             - intent: str (if resolved)
             - bot_message: str
@@ -664,7 +692,7 @@ def llm_fallback(
         )
 
         # Build system prompt with classifier context and conversation history
-        system_prompt = _build_system_prompt(classifier_context, session_history, trigger_reason, missing_entity_hint)
+        system_prompt = _build_system_prompt(classifier_context, session_history, trigger_reason, missing_entity_hint, possible_typos)
 
         # User prompt is the sanitized message only
         user_prompt = sanitized_message
@@ -714,11 +742,26 @@ def llm_fallback(
         bot_message = parsed.get("bot_message", "")
         new_confidence = parsed.get("confidence", 0.70)
 
+        # No intent found: the LLM names the type of message and the reply is
+        # fixed (handlers/small_talk.py). Anything unexpected counts as unclear.
+        message_type = None
+        if fallback_type == "conversational" and trigger_reason == "unknown_intent":
+            message_type = parsed.get("message_type")
+            if message_type not in SMALL_TALK_REPLIES:
+                message_type = "unclear"
+
+        # Which possible typos the LLM confirmed. None = it didn't say.
+        typos = parsed.get("typos") if possible_typos else None
+        if typos is not None:
+            typos = [w.lower() for w in typos if isinstance(w, str)] if isinstance(typos, list) else None
+
         # Log resolution
         logger.info(
             f"Step 1.5: LLM fallback resolved | fallback_type={fallback_type} | "
             f"resolved_intent={resolved_intent} | "
             f"new_confidence={new_confidence:.2f}"
+            + (f" | message_type={message_type}" if message_type else "")
+            + (f" | typos={typos}" if possible_typos else "")
         )
 
         # Return result — no entities; entity extraction stays with the local classifier
@@ -727,6 +770,8 @@ def llm_fallback(
             "fallback_type": fallback_type,
             "intent": resolved_intent,
             "bot_message": bot_message,
+            "message_type": message_type,
+            "typos": typos,
             "confidence": new_confidence,
             "metadata": {
                 "llm_model": llm_response["model"],

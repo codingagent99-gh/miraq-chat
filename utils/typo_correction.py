@@ -17,6 +17,8 @@ Design principles (see chat for full rationale):
   - Damerau-Levenshtein distance (transposition = 1 edit — the most common
     typo type), with length-scaled budgets (Elasticsearch AUTO rule):
     len < 4 → never corrected; len 4-6 → 2 edits; len 7+ → 3 edits.
+    Two or more edits also need the same first letter, so names aren't
+    turned into catalog words.
   - Ambiguity escalation: if two-or-more CATALOG terms tie at the same
     distance, do NOT guess — the token is left as-is in corrected_message
     and reported via the `ambiguities` return value so the caller
@@ -28,6 +30,12 @@ Design principles (see chat for full rationale):
     manual override — it exists for real-word typos ("quick chip" → "quick
     ship") that edit distance structurally cannot catch, because the typo is
     itself a valid word.
+
+  - A correction is used only if it helps (correct_if_helpful()): MiraQ reads
+    the message with and without it, and keeps it when it understands more.
+    The corrector alone can't tell a misspelled product from a person's name.
+  - The name in "Hi <name>, ..." is never corrected or searched for
+    (name_after_greeting()).
 
 Skipped tokens: protected words, tokens containing digits (dimensions like
 12x24, order numbers, quantities), tokens containing @ (emails), tokens
@@ -43,6 +51,7 @@ from rapidfuzz.distance import DamerauLevenshtein
 
 from chat_logger import get_logger
 from config.store_config import KNOWN_QUERY_TYPO_CORRECTIONS
+from handlers.small_talk import OPENING_RE
 
 logger = get_logger("miraq_chat")
 
@@ -175,6 +184,17 @@ def _correct_token(token: str, loader) -> Optional[Union[_Correction, _Ambiguity
 
     best_term, best_dist, _ = matches[0]
     tied_terms = [m[0] for m in matches if m[1] == best_dist]
+
+    # Two or more edits AND a different first letter is another word, not a
+    # typo: people's names were becoming tile words. People rarely
+    # mistype the first letter, and a single wrong one ("narble") still passes.
+    if best_dist >= 2:
+        same_letter = [t for t in tied_terms if t[0] == token[0]]
+        # A tie cut down to one is still a guess.
+        if not same_letter or (len(tied_terms) > 1 and len(same_letter) == 1):
+            return None
+        tied_terms = same_letter
+        best_term = tied_terms[0]
 
     if len(tied_terms) > 1:
         catalog_tied = [
@@ -415,3 +435,117 @@ def correct_message(message: str, loader, suppressed_tokens=None) -> tuple[str, 
         )
 
     return corrected_message, corrections, ambiguities
+
+
+_NAME_RE = re.compile(r"([A-Za-z]{2,})(?:\s+([A-Za-z]{2,}))?(?=\s*[,.!;:])|([A-Za-z]{2,})(?:\s+([A-Za-z]+)|\s*$)")
+
+
+def name_after_greeting(message: str, loader) -> list:
+    """
+    The person's name right after a greeting, as lowercase words, else [].
+
+    "Hi <name>, show me tiles" -> ["<name>"]. A store word is never a name
+    ("Hi marble tiles"), and neither is a likely typo of one ("Hi zelige").
+    Without a comma or full stop after it, it must also have a capital letter
+    and no store word next ("Hi <Name> show me tiles", not "Hi Travertine tiles").
+    """
+    if not message or not getattr(loader, "fuzzy_vocab_terms", None):
+        return []
+    opening = OPENING_RE.match(message)
+    m = _NAME_RE.match(message, opening.end()) if opening else None
+    if not m:
+        return []
+
+    def store_word(word):
+        return word in loader.fuzzy_vocab_types or word.rstrip("s") in loader.fuzzy_vocab_types
+
+    before_punctuation = m.group(1) is not None
+    words = [w for w in ((m.group(1), m.group(2)) if before_punctuation else (m.group(3),)) if w]
+    if not before_punctuation and (not words[0][0].isupper() or store_word((m.group(4) or "").lower())):
+        return []
+
+    for word in words:
+        token = word.lower()
+        if (store_word(token) or token in loader.fuzzy_protected_words or token in CONTROL_PHRASE_WORDS
+                or (_is_common_english(token) and not word[0].isupper())):
+            return []
+        fix = _correct_token(token, loader)
+        if fix and getattr(fix, "vocab_type", "catalog") != "protected" and (
+                fix.distance == 1 or not before_punctuation):
+            return []
+    return [w.lower() for w in words]
+
+
+def without_words(text: str, words) -> str:
+    """`text` without the first use of each word."""
+    for word in words:
+        text = re.sub(rf"\b{re.escape(word)}\b", "", text, count=1, flags=re.I)
+    return text
+
+
+def corrections_to_use(held: dict, is_search: bool) -> tuple:
+    """
+    Which held corrections to use now that the intent is known, as
+    (corrections, ambiguities).
+
+      - The LLM was asked: the words it said are misspelled ("confirmed").
+      - Otherwise, in a product search: corrections to a store word, or to an
+        everyday word one letter away ("shwo" -> "show").
+    """
+    confirmed = held.get("confirmed")
+    if confirmed is not None:
+        return ([c for c in held["unused"] if c["original"] in confirmed],
+                [a for a in held["unused_ambiguities"] if a["original"] in confirmed])
+    if is_search:
+        return [c for c in held["unused"] if c["type"] != "protected" or c["distance"] == 1], held["unused_ambiguities"]
+    return [], []
+
+
+def correct_if_helpful(message: str, loader, understood, suppressed_tokens=None) -> tuple:
+    """
+    correct_message(), using only the corrections that help.
+
+    `understood(text)` returns the set of things MiraQ gets from a text (the
+    intent, each filter or product). A correction helps when the message says
+    more with it than without it: "marbel" -> "marble" finds a category,
+    changing the name in "Sure <name>, tell me more" finds nothing.
+
+    Returns (text, corrections, ambiguities, held):
+      - text, corrections, ambiguities: as correct_message(), helpful ones only.
+      - held: None, or the corrections that didn't help on their own:
+        "unused" and "unused_ambiguities", for corrections_to_use() once the
+        intent is known, and "message" / "corrections" with every correction
+        applied, for document questions.
+    """
+    suppressed = set(suppressed_tokens or ())
+    full, all_corrections, all_ambiguities = correct_message(message, loader, suppressed)
+    if not all_corrections and not all_ambiguities:
+        return full, [], [], None
+
+    text, corrections = full, all_corrections
+    for word in dict.fromkeys(c["original"] for c in all_corrections if c["type"] != "manual_override"):
+        without, rest, _ = correct_message(message, loader, suppressed | {word})
+        if not understood(text) - understood(without):
+            suppressed.add(word)
+            text, corrections = without, rest
+
+    base = understood(text) if all_ambiguities else set()
+    ambiguities = [
+        a for a in all_ambiguities
+        if any(understood(re.sub(rf"\b{re.escape(a['original'])}\b", c, text, flags=re.I)) - base
+               for c in a["candidates"])
+    ]
+
+    held = None
+    if len(corrections) < len(all_corrections) or len(ambiguities) < len(all_ambiguities):
+        held = {
+            "message": full, "corrections": all_corrections,
+            "unused": [c for c in all_corrections if c not in corrections],
+            "unused_ambiguities": [a for a in all_ambiguities if a not in ambiguities],
+        }
+        logger.info(
+            "[TypoFix] held, doesn't help on its own | "
+            + " ; ".join([f"{c['original']!r}→{c['corrected']!r}" for c in held["unused"]]
+                         + [f"{a['original']!r}→{a['candidates']}" for a in held["unused_ambiguities"]])
+        )
+    return text, corrections, ambiguities, held

@@ -564,6 +564,20 @@ _m('general.empty_message', 'Greeting & general', 'Shopper sent an empty message
    'Please type a message! Try asking about our products, categories, or your orders.')
 _m('general.not_understood', 'Greeting & general', "Bot didn't understand, offers a menu", 'all',
    "I'm sorry, I couldn't understand that. Can we start again? 🤔\n\nWhat would you like help with?\n• **Product** - Search or get info about a product\n• **Category** - Browse a product category\n• **Order** - Place a new order or check an existing one")
+_m('general.unclear', 'Greeting & general', 'Not sure what the shopper means', 'all',
+   "Sorry, I'm not sure what you mean. Are you looking for a product, or is this about an order?")
+_m('general.not_for_bot', 'Greeting & general', "Something the bot can't help with", 'all',
+   "Sorry, I can't help with that here. I can help with products and orders.")
+_m('smalltalk.wellbeing', 'Greeting & general', 'Shopper asks how the bot is', 'all',
+   "I'm doing well, thank you! How can I help you today?")
+_m('smalltalk.about_bot', 'Greeting & general', 'Shopper asks who the bot is or what it does', 'all',
+   "I'm this store's shopping assistant. I can help you find products, browse categories and check your orders.")
+_m('smalltalk.thanks', 'Greeting & general', 'Shopper says thank you', 'all',
+   "You're welcome! Is there anything else I can help you with?")
+_m('smalltalk.goodbye', 'Greeting & general', 'Shopper says goodbye', 'all',
+   'Thank you for chatting with us. Have a great day!')
+_m('smalltalk.other', 'Greeting & general', 'Other small talk', 'all',
+   "Got it! Let me know if you'd like to find a product or check an order.")
 _m('general.goodbye', 'Greeting & general', 'Shopper ends the chat', 'all',
    "Thank you for chatting with {bot_name}! 👋 Have a great day! I'll close this chat now. Bye!")
 _m('general.top_categories', 'Greeting & general', 'Intro above the top categories', 'all',

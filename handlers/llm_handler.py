@@ -19,6 +19,8 @@ from llm_fallback import llm_fallback
 from conversation_flow import should_disambiguate, get_disambiguation_message, LOW_CONFIDENCE_THRESHOLD
 from chat_logger import get_logger
 from handlers.chat_utils import default_pagination
+from handlers.small_talk import GREETING, REPLIES as SMALL_TALK_REPLIES, match_small_talk
+from reply_texts import reply_text
 
 logger = get_logger("miraq_chat")
 
@@ -42,6 +44,22 @@ def _get_missing_entity_hint(intent, entities, order_create_intents, user_contex
     return None
 
 _FALLBACK_SUGGESTIONS = ["Browse Products", "View my orders"]
+
+
+def _small_talk_response(kind, metadata, session_id, page):
+    """The fixed reply for one type of message (handlers/small_talk.py)."""
+    key, confidence = SMALL_TALK_REPLIES[kind]
+    return jsonify({
+        "success": True,
+        "bot_message": reply_text(key),
+        "intent": "conversational",
+        "products": [],
+        "suggestions": list(_FALLBACK_SUGGESTIONS),
+        "session_id": session_id,
+        "metadata": {**metadata, "confidence": confidence, "message_type": kind},
+        "pagination": default_pagination(page),
+    }), 200
+
 
 def _build_entities_summary(entities: ExtractedEntities) -> dict:
     """
@@ -120,9 +138,14 @@ def run_llm_fallback(
     start_time: float,
     order_create_intents: set,
     user_context: dict,
+    typo_held: dict = None,
 ):
     """
     Run LLM fallback if needed.
+
+    `typo_held` (utils/typo_correction.py): corrections MiraQ isn't sure of.
+    The LLM is asked about them, and the ones it confirms are saved in
+    typo_held["confirmed"].
 
     Returns one of:
       - (intent, entities, confidence, result)  — classifier result updated, continue pipeline
@@ -137,7 +160,19 @@ def run_llm_fallback(
 
     trigger_reason = _get_trigger_reason(intent, confidence, entities, order_create_intents, user_context)
     missing_entity_hint = _get_missing_entity_hint(intent, entities, order_create_intents, user_context)
-    
+
+    # ── Plain small talk ("Hi", "Thanks") — answered without the LLM ──
+    kind = match_small_talk(message) if trigger_reason == "unknown_intent" else None
+    if kind == GREETING:
+        logger.info("Step 1.5: greeting | no LLM call")
+        entities = ExtractedEntities()  # "there" in "Hello there" is not a search
+        return (Intent.GREETING, entities, 1.0,
+                ClassifiedResult(intent=Intent.GREETING, entities=entities, confidence=1.0))
+    if kind:
+        logger.info(f"Step 1.5: small talk | type={kind} | no LLM call")
+        return _small_talk_response(
+            kind, {"response_time_ms": round((time.time() - start_time) * 1000)}, session_id, page)
+
     if not LLM_FALLBACK_ENABLED:
         disambig = get_disambiguation_message()
         elapsed = time.time() - start_time
@@ -163,6 +198,10 @@ def run_llm_fallback(
     # "Step 1.5: LLM fallback triggered" is logged by llm_fallback() itself.
 
     entities_summary = _build_entities_summary(entities)
+    possible_typos = {
+        **{c["original"]: c["corrected"] for c in typo_held["unused"]},
+        **{a["original"]: '" or "'.join(a["candidates"]) for a in typo_held["unused_ambiguities"]},
+    } if typo_held else None
 
     llm_result = llm_fallback(
         user_message=message,
@@ -174,7 +213,10 @@ def run_llm_fallback(
         session_history=session_history,
         entities_summary=entities_summary,
         missing_entity_hint=missing_entity_hint,
+        possible_typos=possible_typos,
     )
+    if typo_held and llm_result.get("typos") is not None:
+        typo_held["confirmed"] = llm_result["typos"]
 
     if not llm_result.get("success"):
         disambig = get_disambiguation_message()
@@ -207,6 +249,10 @@ def run_llm_fallback(
         llm_metadata = llm_result.get("metadata", {})
         llm_metadata["response_time_ms"] = round(elapsed * 1000)
 
+        if llm_result.get("message_type"):
+            return _small_talk_response(llm_result["message_type"], llm_metadata, session_id, page)
+
+        llm_metadata["confidence"] = round(confidence, 2)
         _msg = (llm_result.get("bot_message") or "").strip()
         if not _msg:
             disambig = get_disambiguation_message()

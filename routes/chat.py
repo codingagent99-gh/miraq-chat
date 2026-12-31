@@ -87,7 +87,7 @@ from handlers.variant_handler import (
     handle_variant_selection, handle_variation_product, handle_quantity_and_variant_check,
     promote_fully_specified_single_product,
 )
-from handlers.search_handler import log_matched_products, handle_empty_results
+from handlers.search_handler import log_matched_products, handle_empty_results, _SEARCH_FILTER_INTENTS
 from handlers.suggestion_retry_handler import handle_suggestion_retry
 from handlers.filter_clarification_handler import resolve_filter_clarification, apply_semantic_match
 from handlers.semantic_clarification_handler import build_semantic_clarification
@@ -622,6 +622,37 @@ def _display_message(content: str) -> str:
     text = content.strip()
 
     return content
+
+
+# The words MiraQ couldn't place. They change with any word in the message, so
+# a change here doesn't show that it understood more.
+_LEFTOVER_FIELDS = {"search_term", "excluded_search_term"}
+
+
+def _understood(text: str, store_loader) -> set:
+    """What MiraQ gets from a text, for correct_if_helpful()."""
+    intent, entities, _ = _merge_phase_entities(parse_csv_message(text, store_loader))
+    found = {
+        f"{name}={value!r}" for name, value in vars(entities).items()
+        if value and name not in _LEFTOVER_FIELDS
+    }
+    if intent != Intent.UNKNOWN:
+        found.add(f"intent={intent.value}")
+    # Requests caught before the classifier.
+    if is_human_handoff_request(text):
+        found.add("human_handoff")
+    if is_sign_in_request(text):
+        found.add("sign_in")
+    return found
+
+
+def _save_typo_corrections(user_msg, corrections: list, corrected: str) -> None:
+    user_msg.metadata_json = {
+        **(user_msg.metadata_json or {}),
+        "typo_corrections": corrections,
+        "corrected_message": corrected,
+    }
+    db.session.commit()
 
 
 def _build_typo_correction_note(corrections: list, found_results: bool = True) -> str:
@@ -2291,6 +2322,10 @@ def chat():
         # that block runs (the document-or-products choice, a document "Show
         # more" / menu choice). The block fills it in when it runs, as before.
         _typo_corrections: list = []
+        # Corrections that don't help on their own (correct_if_helpful()).
+        _typo_held = None
+        # A person's name right after a greeting: not corrected, not searched for.
+        _name_words: list = []
 
         def _ft(resp):
             """Local alias: wraps _finalize_turn with address-proposal context and,
@@ -2435,30 +2470,33 @@ def chat():
             and not message.startswith("__")
             and not re.match(r"(?i)^no\s*-\s*search\s*for\s*['\"]", message)
         ):
-            from utils.typo_correction import correct_message, find_mos_confusions
-            _suppressed = list(user_context.get("typo_suppressed_tokens", []))
-            _suppressed.extend(
-                _recipient_scope_tokens(
-                    message, is_bulk=_is_inline_bulk_order(message, store_loader)
-                )
+            from utils.typo_correction import (
+                correct_if_helpful, correct_message, find_mos_confusions, name_after_greeting, without_words,
             )
+            _suppressed = list(user_context.get("typo_suppressed_tokens", []))
+            _is_bulk = _is_inline_bulk_order(message, store_loader)
+            _suppressed.extend(_recipient_scope_tokens(message, is_bulk=_is_bulk))
             # Timed separately: this runs BEFORE parse_csv_message, so it was
             # previously hidden in the "other" bucket rather than "classify".
             # It is the rapidfuzz Damerau-Levenshtein pass over the catalog
             # vocabulary -- CPU-bound, so a prime GIL-contention suspect.
             import timing_logger
             with timing_logger.stage("typo_correct"):
-                _corrected, _typo_corrections, _typo_ambiguities = correct_message(
-                    message, store_loader,
-                    suppressed_tokens=_suppressed,
-                )
+                if _is_bulk:
+                    # Order lines go to the bulk parser, not the classifier.
+                    _corrected, _typo_corrections, _typo_ambiguities = correct_message(
+                        message, store_loader, suppressed_tokens=_suppressed,
+                    )
+                else:
+                    _name_words = name_after_greeting(message, store_loader)
+                    _corrected, _typo_corrections, _typo_ambiguities, _typo_held = correct_if_helpful(
+                        message, store_loader,
+                        lambda text: _understood(without_words(text, _name_words), store_loader),
+                        suppressed_tokens=_suppressed + _name_words,
+                    )
             if _typo_corrections:
                 message = _corrected
-                user_msg.metadata_json = {
-                    "typo_corrections": _typo_corrections,
-                    "corrected_message": _corrected,
-                }
-                db.session.commit()
+                _save_typo_corrections(user_msg, _typo_corrections, _corrected)
 
             # ── "mos" confirmation guard ──
             # Runs on _corrected (the exact text entity extraction is about to
@@ -2736,7 +2774,8 @@ def chat():
             # phase2_nlp, phase3_leftovers, phase4_intent). A parent stage here
             # would double-count against those and corrupt the "other" figure,
             # which is computed as total minus the sum of all buckets.
-            result = parse_csv_message(message, store_loader)
+            from utils.typo_correction import without_words
+            result = parse_csv_message(without_words(message, _name_words), store_loader)
 
         # Merge phase-1 / phase-2 entity richness
         intent, entities, confidence = _merge_phase_entities(result)
@@ -2764,11 +2803,15 @@ def chat():
             with timing_logger.stage("doc_routing"):
                 _doc_resp = route_documents(
                     tenant=getattr(g, "tenant", None), store_loader=store_loader,
-                    conversation=conversation, message=message, intent=intent,
+                    conversation=conversation,
+                    message=_typo_held["message"] if _typo_held else message, intent=intent,
                     entities=entities, confidence=confidence,
                     flow_state=current_flow_state, page=page, start_time=start_time,
                 )
             if _doc_resp is not None:
+                if _typo_held and _typo_held["corrections"]:
+                    _typo_corrections = _typo_held["corrections"]
+                    _save_typo_corrections(user_msg, _typo_corrections, _typo_held["message"])
                 return _ft(_doc_resp)
 
         # ── Step 4: LLM fallback ──
@@ -2789,6 +2832,7 @@ def chat():
                     session_id=str(conversation.id), session_history=session_history,
                     store_loader=store_loader, page=page, start_time=start_time,
                     order_create_intents=ORDER_CREATE_INTENTS, user_context=user_context,
+                    typo_held=_typo_held,
                 )
 
             if llm_outcome is not None:
@@ -2800,6 +2844,34 @@ def chat():
                 if isinstance(llm_outcome, tuple) and len(llm_outcome) == 4:
                     intent, entities, confidence, result = llm_outcome
                     _trace_used_llm = True
+
+        # ── Held typo corrections ──
+        # The intent is known now, so the ones that fit are used ("show me
+        # zelige", "quick ship harmny") and the rest are dropped.
+        if _typo_held:
+            from utils.typo_correction import corrections_to_use, without_words
+            _held_corrections, _held_ambiguities = corrections_to_use(
+                _typo_held, is_search=intent in _SEARCH_FILTER_INTENTS,
+            )
+            if _held_corrections:
+                for _c in _held_corrections:
+                    message = re.sub(rf"\b{re.escape(_c['original'])}\b", _c["corrected"], message, flags=re.I)
+                _typo_corrections = _typo_corrections + _held_corrections
+                _save_typo_corrections(user_msg, _typo_corrections, message)
+                _, entities, _ = _merge_phase_entities(
+                    parse_csv_message(without_words(message, _name_words), store_loader))
+                result = ClassifiedResult(intent=intent, entities=entities, confidence=confidence)
+            if _held_ambiguities:
+                from handlers.typo_clarification_handler import build_typo_clarification
+                _typo_clarification_resp = build_typo_clarification(
+                    _held_ambiguities[0], message, user_context, str(conversation.id), page, start_time,
+                )
+                conversation.context_data = user_context
+                conversation.flow_state   = FlowState.AWAITING_FILTER_CLARIFICATION.value
+                flag_modified(conversation, "context_data")
+                db.session.commit()
+                return _ft(_typo_clarification_resp)
+
         # ── Human handoff (LLM-resolved) ──
         # The regex intercept above catches the common phrasings before we ever
         # spend a token. This catches the ones it missed, now that human_handoff
