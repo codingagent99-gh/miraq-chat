@@ -1,6 +1,6 @@
 """
 routes/whatsapp_connect.py — the store's WhatsApp connection, as its admin
-shows it: the custom Shopify app (routes/shopify_admin.py) and the WordPress
+shows it: the Shopify app (routes/shopify_admin.py) and the WordPress
 plugin's WhatsApp tab (routes/webhook_routes.py).
 
 The signup and the token belong to the WhatsApp webhook service
@@ -9,13 +9,15 @@ the service, and shows the number the service then reports with
 POST /channel-connections.
 
 WHO IS OFFERED IT
-  Every WordPress store and custom Shopify app; not the public Shopify app.
+  Every WordPress store and custom Shopify app; the public Shopify app only
+  with INSTAGRAM_PUBLIC_APP=1 in .env (one switch for both channels).
   tenants.features["whatsapp_connect"] = false hides it for one store, like
   instagram_connect.
 """
 
 import channel_service
 from models import db
+from routes import instagram_connect
 from shopify_apps import app_for_shop
 
 _CHANNEL = "whatsapp"
@@ -31,7 +33,7 @@ def is_offered(tenant) -> bool:
         return False
     if not channel_service.is_shopify(tenant):
         return True
-    return bool(app_for_shop(tenant.shopify_domain).custom)
+    return instagram_connect.INSTAGRAM_PUBLIC_APP or bool(app_for_shop(tenant.shopify_domain).custom)
 
 
 def status(tenant) -> dict:

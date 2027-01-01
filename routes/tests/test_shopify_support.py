@@ -114,14 +114,70 @@ def test_failed_write_is_reported(admin, monkeypatch):
     assert r.status_code == 503
 
 
-def test_public_app_gets_no_support_section(monkeypatch):
+# ── What the public app gets (the custom apps get everything) ────────────────
+
+def _use_app(monkeypatch, custom):
+    import shopify_apps
+    import routes.instagram_connect as ic
     import routes.shopify_admin as sa
-    monkeypatch.setattr(sa, "app_for_shop", lambda shop: type("A", (), {"custom": False})())
+    import routes.whatsapp_connect as wc
+    for module in (shopify_apps, sa, ic, wc):
+        monkeypatch.setattr(module, "app_for_shop",
+                            lambda shop: type("A", (), {"custom": custom, "client_id": "cid"})())
+    return sa
+
+
+class _ShopifyTenant(_Tenant):
+    ecommerce_backend = "shopify"
+
+
+def test_public_app_gets_human_support(monkeypatch):
+    sa = _use_app(monkeypatch, custom=False)
+    assert sa._handoff_offered("tiles.myshopify.com") is True
+
+
+def test_reply_text_is_custom_apps_only(monkeypatch):
+    sa = _use_app(monkeypatch, custom=False)
     monkeypatch.setattr(sa, "_session", lambda: ("tiles.myshopify.com", object(), "token"))
     c = _client(sa)
-    assert c.get("/shopify/admin/support").status_code == 404
-    assert c.post("/shopify/admin/support", json={"enabled": False}).status_code == 404
-    assert sa._handoff_offered("tiles.myshopify.com") is False
+    assert c.get("/shopify/admin/replies").status_code == 404
+    assert c.post("/shopify/admin/replies", json={"replies": {}}).status_code == 404
+    assert c.get("/shopify/admin/replies/csv").status_code == 404
+    assert c.post("/shopify/admin/replies/csv-check", json={"content_b64": ""}).status_code == 404
+    _use_app(monkeypatch, custom=True)
+    assert sa._replies_offered("tiles.myshopify.com") is True
+
+
+def test_chat_sign_in_and_whatsapp_admins_are_custom_apps_only(monkeypatch):
+    import channel_admin
+    import channel_link
+    for custom in (False, True):
+        _use_app(monkeypatch, custom)
+        assert channel_link.sign_in_available(_ShopifyTenant()) is custom
+        assert channel_admin.offered(_ShopifyTenant()) is custom
+        assert channel_admin.sign_in_available(_ShopifyTenant()) is custom
+
+
+def test_public_app_connects_channels_only_with_the_switch(monkeypatch):
+    import channel_service
+    from routes import instagram_connect, whatsapp_connect
+    monkeypatch.setattr(channel_service, "is_configured", lambda channel: True)
+    for custom, switch, offered in ((False, False, False), (False, True, True), (True, False, True)):
+        _use_app(monkeypatch, custom)
+        monkeypatch.setattr(instagram_connect, "INSTAGRAM_PUBLIC_APP", switch)
+        assert instagram_connect.is_offered(_ShopifyTenant()) is offered
+        assert whatsapp_connect.is_offered(_ShopifyTenant()) is offered
+
+
+def test_every_app_gets_the_multi_page_build(monkeypatch, tmp_path):
+    sa = _use_app(monkeypatch, custom=False)
+    (tmp_path / "index.html").write_text('<meta content="%SHOPIFY_API_KEY%"><script src="./custom-assets/a.js">')
+    monkeypatch.setattr(sa, "ADMIN_CUSTOM_DIST", str(tmp_path))
+    c = _client(sa)
+    home = c.get("/shopify/app?shop=tiles.myshopify.com")
+    assert home.status_code == 200 and 'content="cid"' in home.text
+    page = c.get("/shopify/app/channels/instagram?shop=tiles.myshopify.com")
+    assert page.status_code == 200 and 'src="../../custom-assets/a.js"' in page.text
 
 
 def test_archived_store_is_refused(monkeypatch):

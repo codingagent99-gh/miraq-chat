@@ -114,10 +114,10 @@ shopify_oauth_bp = Blueprint("shopify_oauth", __name__)
 #
 # SHOPIFY_SCOPES is the custom apps' list (their tomls declare it). The public
 # app's list, PUBLIC_APP_SCOPES, is the same minus customer_read_customers:
-# only the Instagram/WhatsApp customer sign-in uses it, and channel connect is
-# hidden in the public app (INSTAGRAM_PUBLIC_APP), so the App Store app doesn't
-# ask for customer names and emails it never reads. When Instagram ships in
-# the public app, add it back here AND in shopify.app.miraq-multi.toml.
+# only the Instagram/WhatsApp customer sign-in uses it, and that is off in the
+# public app (channel_link.sign_in_available), which has Level 1 protected
+# customer data access only. To turn sign-in on there, add it back here AND in
+# shopify.app.miraq-multi.toml.
 # SHOPIFY_SCOPES / SHOPIFY_PUBLIC_SCOPES in .env override these only for a
 # deploy whose toml genuinely differs — change both together.
 #

@@ -74,14 +74,19 @@ export interface Status {
   widget: WidgetState;
   instagram: InstagramStatus;
   whatsapp: WhatsAppStatus;
-  /** Store Info and Documents sections: custom-distribution apps only. */
+  /** Store Info and Documents sections. */
   store_docs: {
     available: boolean;
     /** The merchant has checked and saved Store Info. */
     saved: boolean;
   };
-  /** Human support (WhatsApp handoff) section: custom-distribution apps only for now. */
+  /** Human support (WhatsApp handoff) section. */
   handoff: { available: boolean };
+  /** Reply text, and managing it from WhatsApp: custom-distribution apps only. */
+  replies: { available: boolean };
+  /** Customers can sign in from Instagram/WhatsApp chats to see their orders:
+   *  custom-distribution apps only. */
+  chat_sign_in: { available: boolean };
   support: Support;
 }
 
@@ -164,7 +169,7 @@ export interface Overview {
 }
 
 // GET/POST /shopify/admin/store-info (routes/shopify_admin.py,
-// store_docs/shopify_fetch.py). Custom-distribution apps only.
+// store_docs/shopify_fetch.py).
 
 export type StoreInfoKind = "shipping" | "returns" | "faq" | "privacy";
 

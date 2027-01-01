@@ -19,6 +19,9 @@ interface Row {
 
 function rowsFor(status: Status, support: Badge | null | undefined): Row[] {
   const { instagram, whatsapp } = status;
+  const questions = status.chat_sign_in.available
+    ? "Answers order and policy questions"
+    : "Answers from your policies and documents";
   const rows: Row[] = [
     {
       key: "website",
@@ -50,7 +53,7 @@ function rowsFor(status: Status, support: Badge | null | undefined): Row[] {
           : instagram.settings.ai_replies
             ? `Answering messages to ${instagram.account}`
             : `Paused for ${instagram.account}. Reply to customers in the Instagram app.`,
-      points: ["Answers direct messages", "Helps customers find products", "Answers order and policy questions"],
+      points: ["Answers direct messages", "Helps customers find products", questions],
       path: PATHS.instagram,
       action: !instagram.connected ? "Connect" : instagram.needs_reconnect ? "Reconnect" : "Manage",
     });
@@ -67,7 +70,7 @@ function rowsFor(status: Status, support: Badge | null | undefined): Row[] {
         : whatsapp.needs_reconnect
           ? `Connect ${whatsapp.number} again so MiraQ can answer its messages`
           : `Answering messages to ${whatsapp.number}`,
-      points: ["Helps customers find products", "Answers order and policy questions", "You keep using the app on your phone"],
+      points: ["Helps customers find products", questions, "You keep using the app on your phone"],
       path: PATHS["whatsapp-chat"],
       action: !whatsapp.connected ? "Connect" : whatsapp.needs_reconnect ? "Reconnect" : "Manage",
     });

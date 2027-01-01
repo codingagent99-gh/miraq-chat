@@ -200,21 +200,8 @@ class StoreLoader(StoreQueryMixin):
     # ─── Loading orchestration ───
 
     def greeting_name(self) -> str:
-        """The name the chat greeting uses, or "" for the generic greeting.
-
-        Stores on the public Shopify app keep the generic greeting while the
-        app is in App Store review; custom-distribution Shopify apps and
-        WooCommerce stores use their name."""
-        if not self.store_name:
-            return ""
-        if self.ecommerce_backend == "shopify":
-            try:
-                from shopify_apps import app_for_shop
-                if not app_for_shop(self.shopify_domain).custom:
-                    return ""
-            except Exception:
-                return ""
-        return self.store_name
+        """The store's name for the chat greeting, or "" for the generic greeting."""
+        return self.store_name or ""
 
     def storefront_base(self) -> str:
         """Base URL for Shopify links shoppers open: the primary domain once

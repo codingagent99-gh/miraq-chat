@@ -29,9 +29,10 @@ the store and the app:
     GET  /shopify/admin/conversations           recent shopper chats (read-only)
     GET  /shopify/admin/conversations/<id>      one chat's transcript
     GET  /shopify/admin/support                 human support (WhatsApp) settings
-    POST /shopify/admin/support                 save them (custom apps only for now)
+    POST /shopify/admin/support                 save them
     GET  /shopify/admin/replies                 the chat's standard messages, with
-                                                this store's wording (reply_texts.py)
+                                                this store's wording (reply_texts.py);
+                                                all /replies routes: custom apps only
     POST /shopify/admin/replies                 save edited messages
     GET  /shopify/admin/replies/csv             the messages as a CSV file (reply_csv.py)
     POST /shopify/admin/replies/csv-check       read a filled-in CSV; saves nothing
@@ -68,19 +69,19 @@ Their toml has the same application_url (<base>/shopify/app); the page tells
 the apps apart by the `aud` of the id_token Shopify puts on the URL, and fills
 in that app's client id for App Bridge.
 
-TWO BUILDS OF THE PAGE
-----------------------
-The public app gets shopify-admin/dist: one page, frozen while the app is in
-App Store review. The custom apps get shopify-admin-custom/dist when it is
-deployed: a multi-page app (Home, Channels, Knowledge, Conversations,
-Settings) whose pages are paths below the app URL, so for a custom app
-/shopify/app/<page> serves the same index.html, and its assets come from
-/shopify/custom-assets/. Without that build, custom apps get the public page
-as before. The public page has no paths below /shopify/app (404, as before).
+THE PAGE'S BUILD
+----------------
+Every app gets shopify-admin-custom/dist: a multi-page app (Home, Channels,
+Knowledge, Conversations, Settings) whose pages are paths below the app URL,
+so /shopify/app/<page> serves the same index.html, and its assets come from
+/shopify/custom-assets/. What differs for the public app (no reply text, no
+customer sign-in in Instagram/WhatsApp chats) comes from /status. Without that
+build, the old one-page shopify-admin/dist is served; it has no paths below
+/shopify/app (404) and can't connect Instagram or WhatsApp.
 
 CONFIG (.env)
   SHOPIFY_ADMIN_DIST    built page (default: <backend>/shopify-admin/dist)
-                        (the custom apps' page is always <backend>/shopify-admin-custom/dist)
+                        of the old page, served only without <backend>/shopify-admin-custom/dist
   MIRAQ_SUPPORT_EMAIL   } shown on the page when set
   MIRAQ_SUPPORT_URL     }
   MIRAQ_PRIVACY_URL     }
@@ -155,12 +156,12 @@ def admin_page(subpath=None):
     Bridge (<meta name="shopify-api-key">) and a CSP that lets only this
     store's admin frame it — required for embedded apps.
 
-    Custom apps get the custom build (see TWO BUILDS OF THE PAGE), including
-    for paths below /shopify/app; the public app gets the public build.
+    Every app gets the same build (see THE PAGE'S BUILD), including for paths
+    below /shopify/app.
     """
     app = _page_app()
     custom_index = os.path.join(ADMIN_CUSTOM_DIST, "index.html")
-    use_custom = app.custom and os.path.isfile(custom_index)
+    use_custom = os.path.isfile(custom_index)
     if subpath is not None and not use_custom:
         abort(404)
 
@@ -210,9 +211,8 @@ def _point_custom_assets(page: str, subpath) -> str:
 
 def _page_app():
     """
-    Which app opened the page — its client id is what App Bridge needs, and
-    whether it is a custom app picks the build. All apps share this URL, so it
-    comes from the id_token Shopify adds when it opens the page (its `aud` is
+    Which app opened the page — its client id is what App Bridge needs. All
+    apps share this URL, so it comes from the id_token Shopify adds when it opens the page (its `aud` is
     the app's client id; verify_session_token checks the signature with that
     app's secret). If the token is missing or stale (a reload after a minute),
     fall back to the app the store is bound to, then the public app. A wrong
@@ -245,7 +245,7 @@ def admin_assets(filename):
 
 @shopify_admin_bp.route(f"/shopify/{_CUSTOM_ASSETS_DIR}/<path:filename>", methods=["GET"])
 def admin_custom_assets(filename):
-    """JS/CSS of the custom apps' page; same caching as admin_assets."""
+    """JS/CSS of the multi-page build; same caching as admin_assets."""
     directory = os.path.join(ADMIN_CUSTOM_DIST, _CUSTOM_ASSETS_DIR)
     if not os.path.isdir(directory):
         abort(404)
@@ -447,6 +447,7 @@ def _widget_state(shop: str) -> str:
 
 
 def _status_payload(shop: str, app):
+    from channel_link import sign_in_available
     from store_docs.shopify_fetch import saved_choices
     tenant = Tenant.query.filter_by(shopify_domain=shop).first()
     return {
@@ -467,6 +468,9 @@ def _status_payload(shop: str, app):
                        "saved": tenant is not None and saved_choices(tenant) is not None},
         "handoff": {"available": _handoff_offered(shop) and tenant is not None
                     and tenant.status != "archived"},
+        "replies": {"available": _replies_offered(shop)},
+        # Customers can sign in from Instagram/WhatsApp chats to see their orders.
+        "chat_sign_in": {"available": sign_in_available(tenant)},
         "support": {k: v for k, v in _SUPPORT.items() if v},
     }
 
@@ -857,7 +861,7 @@ def admin_overview_numbers():
     days = int(raw_days)
 
     # The days are the store's own, so learn its time zone before binding.
-    tenant, error = _replies_tenant(shop)
+    tenant, error = _store_tenant(shop)
     if error:
         return error
     bound, error = _bind_store_db(shop)
@@ -1061,13 +1065,10 @@ def admin_documents_delete():
 # asks the chat for a person, the chat replies with a WhatsApp click-to-chat
 # link to the number set here (handlers/handoff_handler.py). Stored the same
 # way as WordPress, tenants.features["handoff"] (handoff_settings.py), with the
-# same checks. Custom-distribution apps only for now, like Store Info.
+# same checks. Offered in the custom apps and the public app, like Store Info.
 
 def _handoff_offered(shop: str) -> bool:
-    try:
-        return bool(app_for_shop(shop).custom)
-    except Exception:
-        return False
+    return True
 
 
 def _handoff_tenant(shop: str):
@@ -1144,10 +1145,23 @@ def admin_support_save():
 
 # ── Bot replies ──────────────────────────────────────────────────────────────
 # The chat's standard messages, which a store can reword (reply_texts.py,
-# tenants.features["replies"]). Offered by both apps' backends; only the
-# custom app's page shows it for now.
+# tenants.features["replies"]). Custom-distribution apps only.
+
+def _replies_offered(shop: str) -> bool:
+    try:
+        return bool(app_for_shop(shop).custom)
+    except Exception:
+        return False
+
 
 def _replies_tenant(shop: str):
+    """(tenant, None) for a store that can edit its reply text, else (None, error response)."""
+    if not _replies_offered(shop):
+        return None, (jsonify({"error": "not_available"}), 404)
+    return _store_tenant(shop)
+
+
+def _store_tenant(shop: str):
     """(tenant, None) for this store, else (None, error response). Learns the
     store's time zone the first time (edit times show in it)."""
     import store_timezone

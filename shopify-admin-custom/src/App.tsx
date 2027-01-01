@@ -37,7 +37,7 @@ type PageState =
 const HEADING = "MiraQ Shopper Agent";
 
 /** The App Bridge nav menu in Shopify admin's sidebar, under the app name. */
-function AppNav({ knowledge }: { knowledge: boolean }) {
+function AppNav({ knowledge, replies = false }: { knowledge: boolean; replies?: boolean }) {
   return (
     <s-app-nav>
       {/* rel="home" isn't in the s-link typings; App Bridge reads it. */}
@@ -47,7 +47,7 @@ function AppNav({ knowledge }: { knowledge: boolean }) {
       <s-link href={navHref(PATHS.conversations)}>Conversations</s-link>
       <s-link href={navHref(PATHS.channels)}>Channels</s-link>
       {knowledge && <s-link href={navHref(PATHS.knowledge)}>Knowledge</s-link>}
-      <s-link href={navHref(PATHS["bot-replies"])}>Reply text</s-link>
+      {replies && <s-link href={navHref(PATHS["bot-replies"])}>Reply text</s-link>}
       <s-link href={navHref(PATHS.settings)}>Settings</s-link>
     </s-app-nav>
   );
@@ -191,7 +191,7 @@ export default function App() {
   };
 
   let page;
-  switch (route.page) {
+  switch (route.page === "bot-replies" && !status.replies.available ? "not-found" : route.page) {
     case "home":
       page = <HomePage status={status} working={working} onRetry={onRetry} onRefresh={refresh} />;
       break;
@@ -269,7 +269,7 @@ export default function App() {
 
   return (
     <>
-      <AppNav knowledge={status.store_docs.available} />
+      <AppNav knowledge={status.store_docs.available} replies={status.replies.available} />
       {/* A new page per route: each loads its own data on mount. */}
       <div key={route.page}>{page}</div>
     </>

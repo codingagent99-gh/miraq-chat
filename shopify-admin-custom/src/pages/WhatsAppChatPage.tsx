@@ -38,7 +38,7 @@ export default function WhatsAppChatPage({ status, ...actions }: Props) {
       >
         <WhatsAppSection whatsapp={status.whatsapp} {...actions} />
       </Annotated>
-      {status.whatsapp.connected && (
+      {status.whatsapp.connected && status.replies.available && (
         <Annotated
           title="Admins"
           description="Numbers that can export and import the reply text from WhatsApp."

@@ -46,6 +46,7 @@ def app(monkeypatch, tenant):
     import routes.channel_admin as rca
     monkeypatch.setattr(channel_link, "public_base_url", lambda: BASE)
     monkeypatch.setattr(rca, "public_base_url", lambda: BASE)
+    monkeypatch.setattr(ca, "offered", lambda t: True)   # a custom-app store
     monkeypatch.setattr(ca, "sign_in_available", lambda t: True)
     monkeypatch.setattr(rca, "bind_tenant_db", lambda t: None)
     app = Flask(__name__)

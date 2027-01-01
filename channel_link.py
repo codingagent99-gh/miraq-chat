@@ -188,7 +188,9 @@ def _wp_base(tenant) -> str:
 
 def sign_in_available(tenant) -> bool:
     """
-    Shopify stores always. WooCommerce stores once their plugin reported that
+    Shopify stores on a custom app. Not on the public App Store app: sign-in
+    needs customer_read_customers, which that app doesn't request; its chats
+    say orders aren't available there. WooCommerce stores once their plugin reported that
     it handles the sign-in page (tenants.features["channel_sign_in"], set by
     POST /webhooks/woocommerce/<licence>/channel-sign-in), with a site URL
     and site key on record. An older plugin would just show its home page.
@@ -197,7 +199,8 @@ def sign_in_available(tenant) -> bool:
         return False
     backend = (tenant.ecommerce_backend or "woocommerce")
     if backend == "shopify":
-        return True
+        from shopify_apps import app_for_shop
+        return bool(app_for_shop(tenant.shopify_domain).custom)
     if backend != "woocommerce":
         return False
     import site_key
