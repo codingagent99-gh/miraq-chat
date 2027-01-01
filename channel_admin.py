@@ -40,9 +40,6 @@ In the chat (WhatsApp only), before the normal chat:
   "save" / "cancel"    only while an import waits; otherwise normal chat
   "admin sign out"     unlinks this number
 These replies are fixed text, not part of the store's reply text.
-
-Not for Shopify stores on the public App Store app, which has no reply text
-editing (offered()): there these messages go to the normal chat.
 """
 from __future__ import annotations
 
@@ -175,26 +172,19 @@ def _wp_base(tenant) -> str:
     return str(getattr(tenant, "wp_base_url", "") or "").strip().rstrip("/")
 
 
-def offered(tenant) -> bool:
-    """False for a Shopify store on the public App Store app (no reply text there)."""
-    if tenant is None or (tenant.ecommerce_backend or "woocommerce") != "shopify":
-        return tenant is not None
-    from shopify_apps import app_for_shop
-    try:
-        return bool(tenant.shopify_domain) and bool(app_for_shop(tenant.shopify_domain).custom)
-    except Exception:
-        return False
-
-
 def sign_in_available(tenant) -> bool:
-    """Shopify stores on a custom app. WooCommerce stores once their
+    """Shopify stores with their app on record. WooCommerce stores once their
     plugin reported the admin link page (features["channel_admin"]), with a
     site URL and site key on record."""
     if tenant is None:
         return False
     backend = tenant.ecommerce_backend or "woocommerce"
     if backend == "shopify":
-        return offered(tenant)
+        from shopify_apps import app_for_shop
+        try:
+            return bool(tenant.shopify_domain) and app_for_shop(tenant.shopify_domain) is not None
+        except Exception:
+            return False
     if backend != "woocommerce":
         return False
     import site_key
@@ -429,7 +419,7 @@ def handle(tenant, channel: str, user_id: str, message: str,
     The admin reply for this message, as WhatsApp message objects, or None to
     let the normal chat answer. The store's database must be bound.
     """
-    if not wants(channel, message, file_bytes is not None) or not offered(tenant):
+    if not wants(channel, message, file_bytes is not None):
         return None
     from channels import whatsapp as wa
 

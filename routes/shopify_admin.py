@@ -31,8 +31,7 @@ the store and the app:
     GET  /shopify/admin/support                 human support (WhatsApp) settings
     POST /shopify/admin/support                 save them
     GET  /shopify/admin/replies                 the chat's standard messages, with
-                                                this store's wording (reply_texts.py);
-                                                all /replies routes: custom apps only
+                                                this store's wording (reply_texts.py)
     POST /shopify/admin/replies                 save edited messages
     GET  /shopify/admin/replies/csv             the messages as a CSV file (reply_csv.py)
     POST /shopify/admin/replies/csv-check       read a filled-in CSV; saves nothing
@@ -74,10 +73,10 @@ THE PAGE'S BUILD
 Every app gets shopify-admin-custom/dist: a multi-page app (Home, Channels,
 Knowledge, Conversations, Settings) whose pages are paths below the app URL,
 so /shopify/app/<page> serves the same index.html, and its assets come from
-/shopify/custom-assets/. What differs for the public app (no reply text, no
-customer sign-in in Instagram/WhatsApp chats) comes from /status. Without that
-build, the old one-page shopify-admin/dist is served; it has no paths below
-/shopify/app (404) and can't connect Instagram or WhatsApp.
+/shopify/custom-assets/. What differs for the public app (no customer sign-in
+in Instagram/WhatsApp chats) comes from /status. Without that build, the old
+one-page shopify-admin/dist is served; it has no paths below /shopify/app (404)
+and can't connect Instagram or WhatsApp.
 
 CONFIG (.env)
   SHOPIFY_ADMIN_DIST    built page (default: <backend>/shopify-admin/dist)
@@ -1145,13 +1144,10 @@ def admin_support_save():
 
 # ── Bot replies ──────────────────────────────────────────────────────────────
 # The chat's standard messages, which a store can reword (reply_texts.py,
-# tenants.features["replies"]). Custom-distribution apps only.
+# tenants.features["replies"]). Offered in the custom apps and the public app.
 
 def _replies_offered(shop: str) -> bool:
-    try:
-        return bool(app_for_shop(shop).custom)
-    except Exception:
-        return False
+    return True
 
 
 def _replies_tenant(shop: str):

@@ -136,26 +136,22 @@ def test_public_app_gets_human_support(monkeypatch):
     assert sa._handoff_offered("tiles.myshopify.com") is True
 
 
-def test_reply_text_is_custom_apps_only(monkeypatch):
-    sa = _use_app(monkeypatch, custom=False)
-    monkeypatch.setattr(sa, "_session", lambda: ("tiles.myshopify.com", object(), "token"))
-    c = _client(sa)
-    assert c.get("/shopify/admin/replies").status_code == 404
-    assert c.post("/shopify/admin/replies", json={"replies": {}}).status_code == 404
-    assert c.get("/shopify/admin/replies/csv").status_code == 404
-    assert c.post("/shopify/admin/replies/csv-check", json={"content_b64": ""}).status_code == 404
-    _use_app(monkeypatch, custom=True)
-    assert sa._replies_offered("tiles.myshopify.com") is True
-
-
-def test_chat_sign_in_and_whatsapp_admins_are_custom_apps_only(monkeypatch):
+def test_public_app_gets_reply_text(monkeypatch):
     import channel_admin
+    sa = _use_app(monkeypatch, custom=False)
+    tenant = _ShopifyTenant()
+    monkeypatch.setattr(sa, "_session", lambda: ("tiles.myshopify.com", object(), "token"))
+    monkeypatch.setattr(sa, "_store_tenant", lambda shop: (tenant, None))
+    r = _client(sa).get("/shopify/admin/replies")
+    assert r.status_code == 200 and r.get_json()["messages"]
+    assert channel_admin.sign_in_available(tenant) is True
+
+
+def test_chat_sign_in_is_custom_apps_only(monkeypatch):
     import channel_link
     for custom in (False, True):
         _use_app(monkeypatch, custom)
         assert channel_link.sign_in_available(_ShopifyTenant()) is custom
-        assert channel_admin.offered(_ShopifyTenant()) is custom
-        assert channel_admin.sign_in_available(_ShopifyTenant()) is custom
 
 
 def test_public_app_connects_channels_only_with_the_switch(monkeypatch):
